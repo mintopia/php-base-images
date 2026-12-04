@@ -9,6 +9,7 @@ The nginx image and the combined php-fpm-nginx image need a current nginx that d
 ## Decision
 - Both OSes install nginx from the nginx.org repository, pinned to `NGINX_VERSION`. Alpine uses the apk repository and trixie uses the apt repository. Each repository's signing key is pinned by checksum.
 - `scripts/resolve-matrix.sh` reads the latest nginx.org version for each OS and sets `NGINX_VERSION`. The label `net.mintopia.nginx.version` records it.
+- The Alpine minor (`ALPINE_VERSION`) is the older of `alpine:3` and the newest minor nginx.org publishes for, so a new Alpine release waits for nginx.org.
 - The `nginx` image listens on 8080 and proxies to `PHP_FPM_HOST` (default `php-fpm`) on `PHP_FPM_PORT` (default 9000). Its config comes from `rootfs/nginx`.
 - The `php-fpm-nginx` image adds nginx and s6-overlay to the php-fpm image. s6-overlay is pinned by `S6_OVERLAY_VERSION`, tracked from its latest GitHub release, and recorded in `net.mintopia.s6.version`. It runs nginx and php-fpm as services.
 - The `nginx` Variant is built only in the lane for the lowest stable PHP version in the Matrix (8.2 on a full run). It is not built for patch lanes. Its tags are `<os>` and, on Alpine, `latest` (ADR 0016).
