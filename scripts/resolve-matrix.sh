@@ -189,6 +189,9 @@ plan() {
 		vars=$(jq -c --arg key "$key" --argjson src "$src_vars" '. + {PHP_VERSION: $key} + $src' <<<"${os_vars[$os]}")
 		if [ "$os" = alpine ]; then
 			minor=$(safe "$(docker run --rm -q "alpine:3@$(digest alpine:3)" cut -d. -f1,2 /etc/alpine-release)")
+			# nginx.org publishes for a new Alpine minor some weeks after its release
+			nginx_minor=$(safe "$(curl -fsSL --retry 3 https://nginx.org/packages/alpine/ | grep -oE 'v3\.[0-9]+' | tr -d v | sort -uV | tail -1)")
+			minor=$(printf '%s\n' "$minor" "$nginx_minor" | sort -V | head -1)
 			nginx=$(apk_version "https://nginx.org/packages/alpine/v$minor/main/x86_64/APKINDEX.tar.gz" nginx)
 			base=$(digest "alpine:$minor")
 			vars=$(jq -c --arg nginx "$nginx" --arg alpine "$minor" --arg base "$base" \
