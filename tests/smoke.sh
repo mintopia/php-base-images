@@ -91,7 +91,7 @@ bake_root_owned_laravel_app() {
 
 wait_log() {
 	for _ in $(seq 30); do
-		docker logs "$id" 2>&1 | grep -q "$1" && return 0
+		grep -q "$1" <<<"$(docker logs "$id" 2>&1)" && return 0
 		sleep 1
 	done
 	fail "log never showed '$1'"
@@ -151,21 +151,21 @@ case "$target" in
 		docker rm -f "$id" >/dev/null
 		docker run -d -t --name "$id" "${hardened[@]}" --tmpfs /run --tmpfs /tmp "$image" >/dev/null
 		sleep 3
-		docker logs "$id" 2>&1 | grep -q 'ready to handle connections' || fail "not ready under --read-only"
+		grep -q 'ready to handle connections' <<<"$(docker logs "$id" 2>&1)" || fail "not ready under --read-only"
 		;;
 	php-fpm-nginx)
 		check_php
 		start /srv/public -e APP_ROOT=/srv "${hardened[@]}" --tmpfs /run:exec --tmpfs /tmp -e PHP_FPM_STATUS_PATH=/status -e NGINX_STATUS_PATH=/nginx_status "$image"
 		http_ok
-		! curl -sI "http://127.0.0.1:$port/" | grep -qi '^x-powered-by' || fail "X-Powered-By sent"
-		! docker logs "$id" 2>&1 | grep -q "\"GET /index.php\" 200" || fail "php-fpm access log duplicates nginx"
+		! grep -qi '^x-powered-by' <<<"$(curl -sI "http://127.0.0.1:$port/")" || fail "X-Powered-By sent"
+		! grep -q "\"GET /index.php\" 200" <<<"$(docker logs "$id" 2>&1)" || fail "php-fpm access log duplicates nginx"
 		docker exec -u 1000 "$id" nginx -e stderr -s reload || fail "nginx -s reload"
 		[ "$(status_code /.env)" = 403 ] || fail "dotfile not denied"
 		[ "$(status_code /.well-known-secrets)" = 403 ] || fail ".well-known prefix not denied"
 		[ "$(status_code /status)" = 403 ] || fail "status not restricted"
-		docker exec "$id" curl -fsS http://127.0.0.1:8080/status | grep -q '^pool:' || fail "status not served locally"
+		grep -q '^pool:' <<<"$(docker exec "$id" curl -fsS http://127.0.0.1:8080/status)" || fail "status not served locally"
 		[ "$(status_code /nginx_status)" = 403 ] || fail "nginx status not restricted"
-		docker exec "$id" curl -fsS http://127.0.0.1:8080/nginx_status | grep -q '^Active connections' || fail "nginx status not served locally"
+		grep -q '^Active connections' <<<"$(docker exec "$id" curl -fsS http://127.0.0.1:8080/nginx_status)" || fail "nginx status not served locally"
 		addr=$(docker exec "$id" curl -fsS http://127.0.0.1:8080/addr.php)
 		[ "$addr" = 127.0.0.1 ] || fail "IPv4 client seen as '$addr'"
 		addr=$(docker exec "$id" curl -fsS -H 'X-Forwarded-For: 203.0.113.7' http://127.0.0.1:8080/addr.php)
@@ -179,7 +179,7 @@ case "$target" in
 		slow=$!
 		sleep 1
 		docker stop -t 15 "$id" >/dev/null
-		wait "$slow" && [ "$(cat "$work/slow.out")" = "done" ] || fail "docker stop cut off an in-flight request"
+		if ! wait "$slow" || [ "$(cat "$work/slow.out")" != "done" ]; then fail "docker stop cut off an in-flight request"; fi
 		;;
 	frankenphp)
 		check_php
@@ -211,7 +211,7 @@ case "$target" in
 	nginx)
 		docker run -d --name "$id-fpm" --network "$id" --network-alias php-fpm -v "$work/public:/app/public:ro" "$sidecar" >/dev/null
 		start /app/public -e TRUSTED_PROXIES='0.0.0.0/0 ::/0' "${hardened[@]}" --tmpfs /run "$image"
-		docker exec -u 1000 "$id" nginx -e stderr -t 2>&1 | grep -q 'test is successful' || fail "nginx -t"
+		grep -q 'test is successful' <<<"$(docker exec -u 1000 "$id" nginx -e stderr -t 2>&1)" || fail "nginx -t"
 		docker exec -u 1000 "$id" nginx -e stderr -s reload || fail "nginx -s reload"
 		http_ok
 		addr=$(curl -fsS -H 'X-Forwarded-For: 203.0.113.7' "http://127.0.0.1:$port/addr.php")
