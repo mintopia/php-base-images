@@ -104,6 +104,13 @@ status_code() {
 	curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$port$1"
 }
 
+# per-target: where the app is mounted, and the log line that shows the engine blocked a request
+ms_public=/app/public
+ms_blocked='WAF rule violation detected'
+# nginx has no curl inside, so there the proxy header comes from the host and every client is trusted
+ms_trusted='127.0.0.1/32 ::1/128'
+ms_host_xff=false
+
 # $@: docker run args shared by every case; each engine mode gets a fresh container
 modsecurity_cases() {
 	local mode code err
@@ -112,16 +119,24 @@ modsecurity_cases() {
 	[[ "$err" == *"MODSECURITY_RULE_ENGINE must be Off, DetectionOnly or On, got 'bogus'"* ]] || fail "invalid MODSECURITY_RULE_ENGINE error was '$err'"
 	for mode in Off DetectionOnly On; do
 		docker rm -f "$id" >/dev/null 2>&1 || true
-		start /app/public "$@" -e MODSECURITY_RULE_ENGINE="$mode" -e TRUSTED_PROXIES='127.0.0.1/32 ::1/128' "$image"
+		start "$ms_public" "$@" -e MODSECURITY_RULE_ENGINE="$mode" -e TRUSTED_PROXIES="$ms_trusted" "$image"
 		http_ok
 		[ "$(status_code '/?q=hello')" = 200 ] || fail "$mode: clean request not 200"
 		code=$(curl -s -o /dev/null -w '%{http_code}' -G --data-urlencode 'q=<script>alert(1)</script>' "http://127.0.0.1:$port/")
-		docker exec "$id" curl -s -o /dev/null -H 'X-Forwarded-For: 203.0.113.7' -G --data-urlencode 'q=<script>alert(1)</script>' http://127.0.0.1:8080/
+		if $ms_host_xff; then
+			curl -s -o /dev/null -H 'X-Forwarded-For: 203.0.113.7' -G --data-urlencode 'q=<script>alert(1)</script>' "http://127.0.0.1:$port/"
+		else
+			docker exec "$id" curl -s -o /dev/null -H 'X-Forwarded-For: 203.0.113.7' -G --data-urlencode 'q=<script>alert(1)</script>' http://127.0.0.1:8080/
+		fi
 		case "$mode" in
 			Off)
 				[ "$code" = 200 ] || fail "Off: attack returned $code"
 				! docker exec "$id" test -e /tmp/modsecurity || fail "Off: WAF config rendered"
 				! grep -q 'Inbound Anomaly Score' <<<"$(docker logs "$id" 2>&1)" || fail "Off: WAF logged a match"
+				if docker exec "$id" test -d /etc/nginx/templates; then
+					grep -q 'load_module .*ngx_http_modsecurity_module' <<<"$(docker exec -u 1000 "$id" nginx -e stderr -T 2>&1)" || fail "Off: module not loaded"
+					! grep -qE '\[(emerg|alert|crit)\]' <<<"$(docker logs "$id" 2>&1)" || fail "Off: nginx logged errors"
+				fi
 				;;
 			DetectionOnly)
 				[ "$code" = 200 ] || fail "DetectionOnly: attack returned $code"
@@ -130,7 +145,7 @@ modsecurity_cases() {
 				;;
 			On)
 				[ "$code" = 403 ] || fail "On: attack returned $code"
-				wait_log 'WAF rule violation detected'
+				wait_log "$ms_blocked"
 				wait_log '203.0.113.7'
 				;;
 		esac
@@ -152,12 +167,12 @@ modsecurity_tuning_cases() {
 		[[ "$err" == *"$var must be "*", got '${bad#*=}'"* ]] || fail "$bad error was '$err'"
 	done
 	docker rm -f "$id" >/dev/null 2>&1 || true
-	start /app/public "$@" -e MODSECURITY_RULE_ENGINE=On -e MODSECURITY_INBOUND_ANOMALY_THRESHOLD=100 "$image"
+	start "$ms_public" "$@" -e MODSECURITY_RULE_ENGINE=On -e MODSECURITY_INBOUND_ANOMALY_THRESHOLD=100 "$image"
 	http_ok
 	[ "$(curl -s -o /dev/null -w '%{http_code}' -G --data-urlencode "q=$xss" "http://127.0.0.1:$port/")" = 200 ] || fail "raised inbound threshold still blocked"
 	docker rm -f "$id" >/dev/null
 	for mode in Off On; do
-		start /app/public "$@" -e MODSECURITY_RULE_ENGINE=DetectionOnly -e MODSECURITY_AUDIT_LOG=$mode "$image"
+		start "$ms_public" "$@" -e MODSECURITY_RULE_ENGINE=DetectionOnly -e MODSECURITY_AUDIT_LOG=$mode "$image"
 		http_ok
 		curl -s -o /dev/null -G --data-urlencode "q=$xss" "http://127.0.0.1:$port/"
 		if [ "$mode" = On ]; then
@@ -173,7 +188,7 @@ modsecurity_tuning_cases() {
 	mkdir -p "$work/modsec.d"
 	printf '%s\n' 'SecRule REQUEST_URI "@beginsWith /" "id:1000100,phase:1,pass,nolog,ctl:ruleRemoveByTag=attack-xss"' > "$work/modsec.d/REQUEST-900-EXCLUSION-RULES-BEFORE-CRS.conf"
 	printf '%s\n' 'SecRuleRemoveByTag attack-sqli' > "$work/modsec.d/RESPONSE-999-EXCLUSION-RULES-AFTER-CRS.conf"
-	start /app/public "$@" -v "$work/modsec.d:/etc/modsecurity.d:ro" -e MODSECURITY_RULE_ENGINE=On "$image"
+	start "$ms_public" "$@" -v "$work/modsec.d:/etc/modsecurity.d:ro" -e MODSECURITY_RULE_ENGINE=On "$image"
 	http_ok
 	[ "$(curl -s -o /dev/null -w '%{http_code}' -G --data-urlencode "q=$xss" "http://127.0.0.1:$port/")" = 200 ] || fail "before-CRS exclusion did not stop the XSS block"
 	[ "$(curl -s -o /dev/null -w '%{http_code}' -G --data-urlencode "q=$sqli" "http://127.0.0.1:$port/")" = 200 ] || fail "after-CRS exclusion did not stop the SQLi block"
@@ -232,6 +247,12 @@ case "$target" in
 		;;
 	php-fpm-nginx)
 		check_php
+		start /srv/public -e APP_ROOT=/srv "${hardened[@]}" --tmpfs /run:exec --tmpfs /tmp -e PHP_FPM_STATUS_PATH=/status -e NGINX_STATUS_PATH=/nginx_status "$image"
+		http_ok
+		ms_public=/srv/public ms_blocked='Access denied with code 403'
+		docker rm -f "$id" >/dev/null
+		modsecurity_cases -e APP_ROOT=/srv "${hardened[@]}" --tmpfs /run:exec --tmpfs /tmp
+		modsecurity_tuning_cases -e APP_ROOT=/srv "${hardened[@]}" --tmpfs /run:exec --tmpfs /tmp
 		start /srv/public -e APP_ROOT=/srv "${hardened[@]}" --tmpfs /run:exec --tmpfs /tmp -e PHP_FPM_STATUS_PATH=/status -e NGINX_STATUS_PATH=/nginx_status "$image"
 		http_ok
 		! grep -qi '^x-powered-by' <<<"$(curl -sI "http://127.0.0.1:$port/")" || fail "X-Powered-By sent"
@@ -298,6 +319,10 @@ case "$target" in
 		[ "$fwd" = "203.0.113.7|on|203.0.113.7|https||" ] || fail "trusted proxy headers seen as '$fwd'"
 		empty=$(curl -fsS "http://127.0.0.1:$port/empty.php")
 		[ -z "$empty" ] || fail "empty headers reached PHP: $empty"
+		ms_blocked='Access denied with code 403' ms_trusted='0.0.0.0/0 ::/0' ms_host_xff=true
+		docker rm -f "$id" >/dev/null
+		modsecurity_cases "${hardened[@]}" --tmpfs /run --tmpfs /tmp
+		modsecurity_tuning_cases "${hardened[@]}" --tmpfs /run --tmpfs /tmp
 		;;
 	*)
 		fail "unknown target"
