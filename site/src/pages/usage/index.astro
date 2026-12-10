@@ -521,6 +521,7 @@ const nginx_ = [
   ['PHP_POST_MAX_SIZE', '<code>32M</code>', 'nginx\'s <code>client_max_body_size</code>. Also <code>post_max_size</code> in PHP.'],
   ['NGINX_STATUS_PATH', 'unset, which is off', 'Path of nginx\'s <code>stub_status</code> page.'],
   ['PHP_FPM_STATUS_ALLOW', '<code>127.0.0.1 ::1</code>', 'Space-separated addresses or CIDR ranges that can reach the status and ping paths. Everyone else gets 403.'],
+  ['MODSECURITY_RULE_ENGINE', '<code>Off</code>', '<code>Off</code>, <code>DetectionOnly</code> or <code>On</code>. Turns on the OWASP Core Rule Set firewall. See <a href="#modsecurity">ModSecurity</a>.'],
 ];
 const exclusion = `SecRule REQUEST_URI "@beginsWith /admin/editor" \\
   "id:1000100,phase:1,pass,nolog,ctl:ruleRemoveById=941100"`;
@@ -838,13 +839,13 @@ const toc = [
 
         <section id="modsecurity">
           <h3>ModSecurity</h3>
-          <p>The <code>frankenphp</code> image carries a web application firewall: <a href="https://coraza.io">Coraza</a>, an engine that runs ModSecurity rules, with one pinned release of the <a href="https://coreruleset.org">OWASP Core Rule Set</a> (CRS) v4. It is off until you set <code>MODSECURITY_RULE_ENGINE</code>.</p>
+          <p>The <code>frankenphp</code>, <code>nginx</code> and <code>php-fpm-nginx</code> images carry a web application firewall with one pinned release of the <a href="https://coreruleset.org">OWASP Core Rule Set</a> (CRS) v4. <code>frankenphp</code> runs it in <a href="https://coraza.io">Coraza</a>, an engine for ModSecurity rules. The two nginx images run it in libmodsecurity v3 through nginx's ModSecurity connector, which is always loaded. It is off until you set <code>MODSECURITY_RULE_ENGINE</code>.</p>
           <ul>
             <li><code>Off</code> (default): no WAF config is rendered and requests are not inspected.</li>
             <li><code>DetectionOnly</code>: every request is inspected and rule matches are logged, but nothing is blocked. Start here to see what the rules would do to your traffic.</li>
             <li><code>On</code>: requests that reach the CRS anomaly threshold get a 403 before PHP runs.</li>
           </ul>
-          <p>Any other value stops the container at start-up. The WAF runs first in the request chain. Matches go to the container log as Caddy JSON lines, with the client address Caddy resolved, so <code>TRUSTED_PROXIES</code> applies. Response bodies are not inspected. Request bodies over 12.5 MB are rejected while it is on.</p>
+          <p>Any other value stops the container at start-up. The WAF runs before PHP. In <code>frankenphp</code> matches go to the container log as Caddy JSON lines, with the client address Caddy resolved. In the nginx images they go to nginx's error log, with the client address nginx resolved. <code>TRUSTED_PROXIES</code> applies to both. Response bodies are not inspected. Request bodies over 12.5 MB are rejected while it is on.</p>
           <div class="table-wrap" tabindex="0" role="region" aria-label="ModSecurity variables"><table class="env">
             <thead><tr><th scope="col">Variable</th><th scope="col">Default</th><th scope="col">What it does</th></tr></thead>
             <tbody>{modsec.map(([n, d, w]) => <tr><td class="mono">{n}</td><td set:html={d} /><td set:html={w} /></tr>)}</tbody>
@@ -860,7 +861,7 @@ const toc = [
             <li>Switch to <code>On</code>. Keep the audit log on for a while and watch for 403s you did not expect.</li>
           </ol>
           <Code lang="modsecurity.d/exclusions.conf" code={exclusion} />
-          <p class="muted">The configuration lives in <code>/etc/modsecurity/</code>: <code>modsecurity.conf</code>, <code>crs-setup.conf</code> and the rules under <code>crs/</code>. The settings that follow from the environment are rendered into <code>/tmp/modsecurity/</code> at start, so a read-only root needs a writable <code>/tmp</code>. The CRS and Coraza versions are in the <code>net.mintopia.crs.version</code> and <code>net.mintopia.coraza-caddy.version</code> image labels.</p>
+          <p class="muted">The configuration lives in <code>/etc/modsecurity/</code>: <code>modsecurity.conf</code>, <code>crs-setup.conf</code> and the rules under <code>crs/</code>. The settings that follow from the environment are rendered into <code>/tmp/modsecurity/</code> at start, so a read-only root needs a writable <code>/tmp</code>. The nginx images also need a writable <code>/run</code>, as always. The versions are in image labels: <code>net.mintopia.crs.version</code> for the CRS, <code>net.mintopia.coraza-caddy.version</code> for <code>frankenphp</code>, and <code>net.mintopia.modsecurity-nginx.version</code> for the nginx connector. On Alpine the nginx images also have <code>net.mintopia.libmodsecurity.version</code>, because Alpine has no libmodsecurity package and the image builds it from source. Debian uses its own package.</p>
         </section>
 
         <section id="status">
@@ -883,8 +884,8 @@ const toc = [
               <tbody>
                 <tr><td><code>cli</code></td><td>the script's output</td><td>PHP errors and warnings</td></tr>
                 <tr><td><code>php-fpm</code></td><td>nothing</td><td>php-fpm's request log, its own log and PHP errors</td></tr>
-                <tr><td><code>php-fpm-nginx</code></td><td>nginx's access log</td><td>nginx's error log, php-fpm's log and PHP errors</td></tr>
-                <tr><td><code>nginx</code></td><td>nginx's access log</td><td>nginx's error log</td></tr>
+                <tr><td><code>php-fpm-nginx</code></td><td>nginx's access log</td><td>nginx's error log, ModSecurity matches included, php-fpm's log and PHP errors</td></tr>
+                <tr><td><code>nginx</code></td><td>nginx's access log</td><td>nginx's error log, ModSecurity matches included</td></tr>
                 <tr><td><code>frankenphp</code></td><td>nothing</td><td>Caddy and FrankenPHP's JSON log, PHP errors and ModSecurity matches included</td></tr>
               </tbody>
             </table>

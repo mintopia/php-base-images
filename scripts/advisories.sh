@@ -45,6 +45,7 @@ protobuf protocolbuffers/protobuf ^pecl$
 redis phpredis/phpredis
 pie php/pie
 s6 just-containers/s6-overlay
+libmodsecurity owasp-modsecurity/ModSecurity
 COMPONENTS
 
 # nginx comes from nginx.org's packages, which distro advisories don't cover, so nginx.org's own advisories do

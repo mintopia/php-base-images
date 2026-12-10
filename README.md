@@ -170,11 +170,11 @@ FrankenPHP also imports any `*.caddyfile` files in `/etc/frankenphp/Caddyfile.d/
 
 #### ModSecurity
 
-`frankenphp` runs [Coraza](https://coraza.io) with one pinned OWASP Core Rule Set v4 release, loaded from disk. `Off` renders no WAF config. Anything but `Off`, `DetectionOnly` or `On` stops the container at start-up. The WAF runs first, blocks with 403, and does not inspect response bodies. Matches appear in the container log with the client IP Caddy resolved from `TRUSTED_PROXIES`.
+`frankenphp` runs [Coraza](https://coraza.io); `nginx` and `php-fpm-nginx` run libmodsecurity v3 through nginx's ModSecurity connector, which is always loaded. Each uses one pinned OWASP Core Rule Set v4 release, loaded from disk. `Off` renders no WAF config. Anything but `Off`, `DetectionOnly` or `On` stops the container at start-up. The WAF blocks with 403 and does not inspect response bodies. Matches appear in the container log (Caddy's log, or nginx's error log) with the client IP resolved from `TRUSTED_PROXIES`.
 
 Invalid `MODSECURITY_*` values stop the container at start-up. Tune in `DetectionOnly` before `On`: `.conf` files in `/etc/modsecurity.d/` load around the CRS. `*-after-crs.conf` files (any case) load after it, all others before it, so the exclusion files from the `owasp/modsecurity-crs` images work unchanged. See the [usage guide](https://php.mintopia.net/usage/#modsecurity).
 
-Static config is in `/etc/modsecurity/` (`modsecurity.conf`, `crs-setup.conf`, `crs/`); the entrypoint renders `env.conf` and `main.conf` into `/tmp/modsecurity/`, so a read-only root needs a writable `/tmp`. The versions are in the `net.mintopia.coraza-caddy.version` and `net.mintopia.crs.version` labels.
+Static config is in `/etc/modsecurity/` (`modsecurity.conf`, `crs-setup.conf`, `crs/`); the entrypoint renders `env.conf` and `main.conf` into `/tmp/modsecurity/`, so a read-only root needs a writable `/tmp`. The versions are in the `net.mintopia.crs.version`, `net.mintopia.coraza-caddy.version` (`frankenphp`) and `net.mintopia.modsecurity-nginx.version` labels. Alpine's nginx images also carry `net.mintopia.libmodsecurity.version`, since Alpine has no libmodsecurity package and the image builds it from source (ADR 0038).
 
 Keep the image's start command. Replacing `CMD` or `ENTRYPOINT`, including with `php artisan octane:frankenphp`, or setting `USER`, bypasses the entrypoint and this Caddyfile, so `TRUSTED_PROXIES`, `HTTPS` behind a proxy, `PUID` and `/docker-entrypoint.d/` hooks are all lost. Use [`LARAVEL_OCTANE`](#laravel) instead.
 

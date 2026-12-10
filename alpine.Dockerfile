@@ -121,15 +121,46 @@ EXPOSE 9000
 ENTRYPOINT ["docker-entrypoint.sh"]
 CMD ["php-fpm", "-R"]
 
+FROM alpine:${ALPINE_VERSION} AS modsecurity-nginx
+ARG NGINX_VERSION
+ARG NGINX_SRC_SHA256
+ARG MODSECURITY_NGINX_VERSION
+ARG MODSECURITY_NGINX_SHA256
+ARG LIBMODSECURITY_VERSION
+ARG LIBMODSECURITY_SHA256
+ADD --checksum=sha256:${NGINX_SRC_SHA256} https://nginx.org/download/nginx-${NGINX_VERSION}.tar.gz /tmp/nginx.tar.gz
+ADD --checksum=sha256:${MODSECURITY_NGINX_SHA256} https://github.com/owasp-modsecurity/ModSecurity-nginx/releases/download/v${MODSECURITY_NGINX_VERSION}/ModSecurity-nginx-v${MODSECURITY_NGINX_VERSION}.tar.gz /tmp/connector.tar.gz
+ADD --checksum=sha256:${LIBMODSECURITY_SHA256} https://github.com/owasp-modsecurity/ModSecurity/releases/download/v${LIBMODSECURITY_VERSION}/modsecurity-v${LIBMODSECURITY_VERSION}.tar.gz /tmp/libmodsecurity.tar.gz
+# Alpine has no libmodsecurity package (ADR 0038)
+# hadolint ignore=DL3018
+RUN apk add --no-cache build-base linux-headers pcre2-dev libxml2-dev yajl-dev zlib-dev \
+    && mkdir -p /src/libmodsecurity /src/connector /src/nginx /out/lib /out/module \
+    && tar -xzf /tmp/libmodsecurity.tar.gz -C /src/libmodsecurity --strip-components 1 \
+    && tar -xzf /tmp/connector.tar.gz -C /src/connector --strip-components 1 \
+    && tar -xzf /tmp/nginx.tar.gz -C /src/nginx --strip-components 1
+WORKDIR /src/libmodsecurity
+RUN ./configure --prefix=/usr/local --disable-static --disable-examples --disable-doxygen-doc --without-curl --without-lua --without-geoip --without-maxmind \
+    && make -j"$(nproc)" && make install \
+    && cp -a /usr/local/lib/libmodsecurity.so* /out/lib/ \
+    && strip --strip-unneeded /out/lib/libmodsecurity.so.*.*.*
+WORKDIR /src/nginx
+RUN ./configure --with-compat --add-dynamic-module=/src/connector \
+    && make -j"$(nproc)" modules \
+    && cp objs/ngx_http_modsecurity_module.so /out/module/ \
+    && strip --strip-unneeded /out/module/*.so
+
 FROM php-fpm AS php-fpm-nginx
 ARG NGINX_VERSION
 ADD --checksum=sha256:ff7cf138acc09f2a5029300ab713fe6a1440605fca72e2bab76a4da9206fec87 https://nginx.org/keys/nginx_signing.rsa.pub /etc/apk/keys/
 # hadolint ignore=DL3018
 RUN printf '@nginx https://nginx.org/packages/alpine/v%s/main\n' "$(cut -d. -f1,2 /etc/alpine-release)" >> /etc/apk/repositories \
-    && apk add --no-cache "nginx@nginx~${NGINX_VERSION}" gettext-envsubst \
+    && apk add --no-cache "nginx@nginx~${NGINX_VERSION}" gettext-envsubst libstdc++ pcre2 libxml2 yajl \
     && rm /etc/nginx/conf.d/default.conf
 COPY --link --from=s6 /s6/ /
-COPY --link rootfs/nginx/ rootfs/s6/ /
+COPY --link --from=modsecurity-nginx /out/module/ /usr/lib/nginx/modules/
+COPY --link --from=modsecurity-nginx /out/lib/ /usr/local/lib/
+COPY --link rootfs/nginx/ rootfs/s6/ rootfs/modsecurity/ /
+COPY --link --from=crs /out/ /etc/modsecurity/
 ENV PHP_FPM_HOST=127.0.0.1 \
     PHP_FPM_PORT=9000 \
     PHP_FPM_STATUS_ALLOW="127.0.0.1 ::1" \
@@ -147,9 +178,12 @@ ADD --checksum=sha256:ff7cf138acc09f2a5029300ab713fe6a1440605fca72e2bab76a4da920
 # hadolint ignore=DL3018
 RUN printf '@nginx https://nginx.org/packages/alpine/v%s/main\n' "$(cut -d. -f1,2 /etc/alpine-release)" >> /etc/apk/repositories \
     && apk upgrade --no-cache \
-    && apk add --no-cache "nginx@nginx~${NGINX_VERSION}" gettext-envsubst setpriv \
+    && apk add --no-cache "nginx@nginx~${NGINX_VERSION}" gettext-envsubst libstdc++ pcre2 libxml2 yajl setpriv \
     && rm /etc/nginx/conf.d/default.conf
-COPY --link rootfs/common/ rootfs/nginx/ /
+COPY --link --from=modsecurity-nginx /out/module/ /usr/lib/nginx/modules/
+COPY --link --from=modsecurity-nginx /out/lib/ /usr/local/lib/
+COPY --link rootfs/common/ rootfs/nginx/ rootfs/modsecurity/ /
+COPY --link --from=crs /out/ /etc/modsecurity/
 ENV APP_ROOT=/app \
     PHP_FPM_HOST=php-fpm \
     PHP_FPM_PORT=9000 \

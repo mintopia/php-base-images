@@ -138,17 +138,39 @@ EXPOSE 9000
 ENTRYPOINT ["docker-entrypoint.sh"]
 CMD ["php-fpm", "-R"]
 
+FROM debian:trixie-slim AS modsecurity-nginx
+ARG NGINX_VERSION
+ARG NGINX_SRC_SHA256
+ARG MODSECURITY_NGINX_VERSION
+ARG MODSECURITY_NGINX_SHA256
+ADD --checksum=sha256:${NGINX_SRC_SHA256} https://nginx.org/download/nginx-${NGINX_VERSION}.tar.gz /tmp/nginx.tar.gz
+ADD --checksum=sha256:${MODSECURITY_NGINX_SHA256} https://github.com/owasp-modsecurity/ModSecurity-nginx/releases/download/v${MODSECURITY_NGINX_VERSION}/ModSecurity-nginx-v${MODSECURITY_NGINX_VERSION}.tar.gz /tmp/connector.tar.gz
+# hadolint ignore=DL3008
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends build-essential libmodsecurity-dev libpcre2-dev zlib1g-dev \
+    && mkdir /src /src/connector /src/nginx \
+    && tar -xzf /tmp/connector.tar.gz -C /src/connector --strip-components 1 \
+    && tar -xzf /tmp/nginx.tar.gz -C /src/nginx --strip-components 1 \
+    && mkdir -p /out/module
+WORKDIR /src/nginx
+RUN ./configure --with-compat --add-dynamic-module=/src/connector \
+    && make -j"$(nproc)" modules \
+    && cp objs/ngx_http_modsecurity_module.so /out/module/ \
+    && strip --strip-unneeded /out/module/*.so
+
 FROM php-fpm AS php-fpm-nginx
 ARG NGINX_VERSION
 ADD --chmod=644 --checksum=sha256:55385da31d198fa6a5012d40ae98ecb272a6c4e8fffffba94719ffd3e87de37a https://nginx.org/keys/nginx_signing.key /usr/share/keyrings/nginx.asc
 # hadolint ignore=DL3008
 RUN echo 'deb [signed-by=/usr/share/keyrings/nginx.asc] http://nginx.org/packages/debian trixie nginx' > /etc/apt/sources.list.d/nginx.list \
     && apt-get update \
-    && apt-get install -y --no-install-recommends "nginx=${NGINX_VERSION}-*" gettext-base \
+    && apt-get install -y --no-install-recommends "nginx=${NGINX_VERSION}-*" gettext-base libmodsecurity3t64 \
     && rm /etc/nginx/conf.d/default.conf \
     && rm -rf /var/lib/apt/lists/*
 COPY --link --from=s6 /s6/ /
-COPY --link rootfs/nginx/ rootfs/s6/ /
+COPY --link --from=modsecurity-nginx /out/module/ /usr/lib/nginx/modules/
+COPY --link rootfs/nginx/ rootfs/s6/ rootfs/modsecurity/ /
+COPY --link --from=crs /out/ /etc/modsecurity/
 ENV PHP_FPM_HOST=127.0.0.1 \
     PHP_FPM_PORT=9000 \
     PHP_FPM_STATUS_ALLOW="127.0.0.1 ::1" \
@@ -168,11 +190,13 @@ ADD --chmod=644 --checksum=sha256:55385da31d198fa6a5012d40ae98ecb272a6c4e8fffffb
 RUN echo 'deb [signed-by=/usr/share/keyrings/nginx.asc] http://nginx.org/packages/debian trixie nginx' > /etc/apt/sources.list.d/nginx.list \
     && apt-get update \
     && apt-get upgrade -y \
-    && apt-get install -y --no-install-recommends "nginx=${NGINX_VERSION}-*" gettext-base \
+    && apt-get install -y --no-install-recommends "nginx=${NGINX_VERSION}-*" gettext-base libmodsecurity3t64 \
     && rm /etc/nginx/conf.d/default.conf \
     && rm -rf /var/lib/apt/lists/* \
     && find / -xdev -perm /6000 -type f -exec chmod ug-s {} +
-COPY --link rootfs/common/ rootfs/nginx/ /
+COPY --link --from=modsecurity-nginx /out/module/ /usr/lib/nginx/modules/
+COPY --link rootfs/common/ rootfs/nginx/ rootfs/modsecurity/ /
+COPY --link --from=crs /out/ /etc/modsecurity/
 ENV APP_ROOT=/app \
     PHP_FPM_HOST=php-fpm \
     PHP_FPM_PORT=9000 \
