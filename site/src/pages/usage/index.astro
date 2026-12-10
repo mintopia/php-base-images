@@ -522,6 +522,15 @@ const nginx_ = [
   ['NGINX_STATUS_PATH', 'unset, which is off', 'Path of nginx\'s <code>stub_status</code> page.'],
   ['PHP_FPM_STATUS_ALLOW', '<code>127.0.0.1 ::1</code>', 'Space-separated addresses or CIDR ranges that can reach the status and ping paths. Everyone else gets 403.'],
 ];
+const exclusion = `SecRule REQUEST_URI "@beginsWith /admin/editor" \\
+  "id:1000100,phase:1,pass,nolog,ctl:ruleRemoveById=941100"`;
+const modsec = [
+  ['MODSECURITY_RULE_ENGINE', '<code>Off</code>', '<code>Off</code>, <code>DetectionOnly</code> or <code>On</code>.'],
+  ['MODSECURITY_PARANOIA_LEVEL', '<code>1</code>', 'CRS paranoia level, 1 to 4. Higher levels run stricter rules and raise false positives.'],
+  ['MODSECURITY_INBOUND_ANOMALY_THRESHOLD', '<code>5</code>', 'Request anomaly score at which <code>On</code> blocks. One critical match scores 5, so the default blocks on the first one. A positive whole number.'],
+  ['MODSECURITY_OUTBOUND_ANOMALY_THRESHOLD', '<code>4</code>', 'The same for responses. Response bodies are not inspected, so this only matters for rules that read response headers. A positive whole number.'],
+  ['MODSECURITY_AUDIT_LOG', '<code>Off</code>', '<code>On</code> writes a JSON audit entry to stdout for each transaction that matched a rule. <code>Off</code> or <code>On</code>.'],
+];
 const franken_ = [
   ['SERVER_NAME', '<code>:8080</code>', 'Address Caddy serves. Set a hostname and Caddy gets and renews its certificate. Port 80 and 443 must reach the container for that.'],
   ['FRANKENPHP_CONFIG', 'unset', 'Goes inside the <code>frankenphp</code> block, for example <code>worker ./public/index.php</code>.'],
@@ -836,6 +845,21 @@ const toc = [
             <li><code>On</code>: requests that reach the CRS anomaly threshold get a 403 before PHP runs.</li>
           </ul>
           <p>Any other value stops the container at start-up. The WAF runs first in the request chain. Matches go to the container log as Caddy JSON lines, with the client address Caddy resolved, so <code>TRUSTED_PROXIES</code> applies. Response bodies are not inspected. Request bodies over 12.5 MB are rejected while it is on.</p>
+          <div class="table-wrap" tabindex="0" role="region" aria-label="ModSecurity variables"><table class="env">
+            <thead><tr><th scope="col">Variable</th><th scope="col">Default</th><th scope="col">What it does</th></tr></thead>
+            <tbody>{modsec.map(([n, d, w]) => <tr><td class="mono">{n}</td><td set:html={d} /><td set:html={w} /></tr>)}</tbody>
+          </table></div>
+          <p>Invalid values stop the container at start-up, whatever the engine mode.</p>
+          <h4 id="modsecurity-tuning">Tuning</h4>
+          <p>The CRS flags legitimate traffic on most real applications. Tune with <code>DetectionOnly</code> before you block.</p>
+          <ol>
+            <li>Set <code>MODSECURITY_RULE_ENGINE=DetectionOnly</code> and <code>MODSECURITY_AUDIT_LOG=On</code>, then run normal traffic: your tests, the admin area, uploads, API clients.</li>
+            <li>Read the matches in the container log. Each names the rule <code>id</code>, the matched data and the URI. The audit entries on stdout carry the whole request.</li>
+            <li>Exclude what is legitimate. Put <code>.conf</code> files in <code>/etc/modsecurity.d/</code>. Files named <code>*-after-crs.conf</code> load after the CRS and can use <code>SecRuleRemoveById</code> or <code>SecRuleUpdateTargetById</code>. All other files load before it, for runtime exclusions such as <code>ctl:ruleRemoveById</code> and for your own rules. This is the layout of the <code>owasp/modsecurity-crs</code> images, so their <code>REQUEST-900-EXCLUSION-RULES-BEFORE-CRS.conf</code> and <code>RESPONSE-999-EXCLUSION-RULES-AFTER-CRS.conf</code> files work unchanged. Rule ids and files are read at start, so restart to apply changes.</li>
+            <li>Repeat until a normal run logs nothing. Raise <code>MODSECURITY_PARANOIA_LEVEL</code> one step at a time and repeat the run. To accept more partial matches before blocking, raise <code>MODSECURITY_INBOUND_ANOMALY_THRESHOLD</code>.</li>
+            <li>Switch to <code>On</code>. Keep the audit log on for a while and watch for 403s you did not expect.</li>
+          </ol>
+          <Code lang="modsecurity.d/exclusions.conf" code={exclusion} />
           <p class="muted">The configuration lives in <code>/etc/modsecurity/</code>: <code>modsecurity.conf</code>, <code>crs-setup.conf</code> and the rules under <code>crs/</code>. The settings that follow from the environment are rendered into <code>/tmp/modsecurity/</code> at start, so a read-only root needs a writable <code>/tmp</code>. The CRS and Coraza versions are in the <code>net.mintopia.crs.version</code> and <code>net.mintopia.coraza-caddy.version</code> image labels.</p>
         </section>
 

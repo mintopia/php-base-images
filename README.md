@@ -157,6 +157,10 @@ These settings apply to the `nginx` image (`ghcr.io/mintopia/nginx`) and to `php
 | `FRANKENPHP_CONFIG` | unset. Goes inside the `frankenphp` global block, for example `worker ./public/index.php` |
 | `FRANKENPHP_PHP_SERVER_CONFIG` | unset. Goes inside `php_server`; set by `LARAVEL_OCTANE` |
 | `MODSECURITY_RULE_ENGINE` | `Off`. `DetectionOnly` logs OWASP Core Rule Set matches, `On` also blocks with 403. See [ModSecurity](#modsecurity) |
+| `MODSECURITY_PARANOIA_LEVEL` | `1`. CRS paranoia level, 1 to 4 |
+| `MODSECURITY_INBOUND_ANOMALY_THRESHOLD` | `5`. Request anomaly score at which `On` blocks |
+| `MODSECURITY_OUTBOUND_ANOMALY_THRESHOLD` | `4`. The same for responses |
+| `MODSECURITY_AUDIT_LOG` | `Off`. `On` writes a JSON audit entry to stdout for each transaction that matched a rule |
 | `CADDY_GLOBAL_OPTIONS` | unset. Caddy global options |
 | `CADDY_EXTRA_CONFIG` | unset. Extra top-level Caddyfile config |
 | `CADDY_SERVER_EXTRA_DIRECTIVES` | unset. Extra directives in the site block |
@@ -167,6 +171,8 @@ FrankenPHP also imports any `*.caddyfile` files in `/etc/frankenphp/Caddyfile.d/
 #### ModSecurity
 
 `frankenphp` runs [Coraza](https://coraza.io) with one pinned OWASP Core Rule Set v4 release, loaded from disk. `Off` renders no WAF config. Anything but `Off`, `DetectionOnly` or `On` stops the container at start-up. The WAF runs first, blocks with 403, and does not inspect response bodies. Matches appear in the container log with the client IP Caddy resolved from `TRUSTED_PROXIES`.
+
+Invalid `MODSECURITY_*` values stop the container at start-up. Tune in `DetectionOnly` before `On`: `.conf` files in `/etc/modsecurity.d/` load around the CRS. `*-after-crs.conf` files (any case) load after it, all others before it, so the exclusion files from the `owasp/modsecurity-crs` images work unchanged. See the [usage guide](https://php.mintopia.net/usage/#modsecurity).
 
 Static config is in `/etc/modsecurity/` (`modsecurity.conf`, `crs-setup.conf`, `crs/`); the entrypoint renders `env.conf` and `main.conf` into `/tmp/modsecurity/`, so a read-only root needs a writable `/tmp`. The versions are in the `net.mintopia.coraza-caddy.version` and `net.mintopia.crs.version` labels.
 
