@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# pin sets $pin, which shellcheck cannot see
+# shellcheck disable=SC2154
 set -euo pipefail
 
 usage() { echo "usage: $0 [--all] [--php VERSION] [--os OS] [--arch ARCH] [--no-patches]" >&2; exit 64; }
@@ -18,6 +20,11 @@ while [ $# -gt 0 ]; do
 done
 
 log() { echo "$*" >&2; }
+
+# shellcheck source=/dev/null
+. "$root/scripts/pin.sh"
+# shellcheck source=/dev/null
+. "$root/scripts/labels.sh"
 
 # values land in GITHUB_ENV and bake vars; reject anything that could inject
 safe() {
@@ -118,21 +125,15 @@ grpc=$(github_release grpc/grpc)
 # one CRS major, so a CRS 5 with new rule semantics never lands unreviewed
 crs=$(github_release coreruleset/coreruleset 4.)
 coraza=$(github_release corazawaf/coraza-caddy)
-# pins the tarballs the build fetches to the ones seen here
-crs_sha=$(safe "$(curl -fsSL --retry 3 "https://github.com/coreruleset/coreruleset/archive/refs/tags/v$crs.tar.gz" | sha256sum | cut -d' ' -f1)")
-coraza_sha=$(safe "$(curl -fsSL --retry 3 "https://github.com/corazawaf/coraza-caddy/archive/refs/tags/v$coraza.tar.gz" | sha256sum | cut -d' ' -f1)")
+# the build checks each tarball against the checksum seen here
+pin "https://github.com/coreruleset/coreruleset/archive/refs/tags/v$crs.tar.gz"; crs_sha=$pin
+pin "https://github.com/corazawaf/coraza-caddy/archive/refs/tags/v$coraza.tar.gz"; coraza_sha=$pin
 msn=$(github_release owasp-modsecurity/ModSecurity-nginx)
-msn_sha=$(safe "$(curl -fsSL --retry 3 "https://github.com/owasp-modsecurity/ModSecurity-nginx/releases/download/v$msn/ModSecurity-nginx-v$msn.tar.gz" | sha256sum | cut -d' ' -f1)")
+pin "https://github.com/owasp-modsecurity/ModSecurity-nginx/releases/download/v$msn/ModSecurity-nginx-v$msn.tar.gz"; msn_sha=$pin
 # libmodsecurity v3 only: the repo also tags v2. Alpine builds it from source (ADR 0038); Debian uses its package
 libmodsec=$(github_release owasp-modsecurity/ModSecurity 3.)
-libmodsec_sha=$(safe "$(curl -fsSL --retry 3 "https://github.com/owasp-modsecurity/ModSecurity/releases/download/v$libmodsec/modsecurity-v$libmodsec.tar.gz" | sha256sum | cut -d' ' -f1)")
+pin "https://github.com/owasp-modsecurity/ModSecurity/releases/download/v$libmodsec/modsecurity-v$libmodsec.tar.gz"; libmodsec_sha=$pin
 
-declare -A nginx_src_shas
-# nginx source for the connector, pinned to the tarball seen here
-nginx_src_sha() {
-	[ -n "${nginx_src_shas[$1]:-}" ] || nginx_src_shas[$1]=$(safe "$(curl -fsSL --retry 3 "https://nginx.org/download/nginx-$1.tar.gz" | sha256sum | cut -d' ' -f1)")
-	printf '%s' "${nginx_src_shas[$1]}"
-}
 common=$(jq -n --arg crs "$crs" --arg crs_sha "$crs_sha" --arg coraza "$coraza" --arg coraza_sha "$coraza_sha" --arg msn "$msn" --arg msn_sha "$msn_sha" --arg libmodsec "$libmodsec" --arg libmodsec_sha "$libmodsec_sha" --arg redis "$redis" --arg apcu "$apcu" --arg mongodb "$mongodb" --arg otel "$otel" --arg protobuf "$protobuf" --arg s6 "$s6" --arg pie "$pie" --arg grpc "$grpc" --arg stamp "$(date -u +%F)" \
 	'{REDIS_VERSION: $redis, APCU_VERSION: $apcu, MONGODB_VERSION: $mongodb, OPENTELEMETRY_VERSION: $otel, PROTOBUF_VERSION: $protobuf, S6_OVERLAY_VERSION: $s6, PIE_VERSION: $pie, GRPC_VERSION: $grpc, CRS_VERSION: $crs, CRS_SHA256: $crs_sha, CORAZA_CADDY_VERSION: $coraza, CORAZA_CADDY_SHA256: $coraza_sha, MODSECURITY_NGINX_VERSION: $msn, MODSECURITY_NGINX_SHA256: $msn_sha, LIBMODSECURITY_VERSION: $libmodsec, LIBMODSECURITY_SHA256: $libmodsec_sha, PKG_STAMP: $stamp}')
 
@@ -141,31 +142,19 @@ for os in alpine trixie; do
 	[ -z "$only_os" ] || [ "$os" = "$only_os" ] || continue
 	case $os in
 		alpine)
-			base='' nginx=''
+			base='' nginx='' nginx_sha=''
 			;;
 		trixie)
 			base=$(digest debian:trixie-slim)
 			nginx=$(deb_version https://nginx.org/packages/debian/dists/trixie/nginx/binary-amd64/Packages.gz nginx gzip)
+			# the connector builds against this source
+			pin "https://nginx.org/download/nginx-$nginx.tar.gz"; nginx_sha=$pin
 			;;
 	esac
-	os_vars[$os]=$(jq -c --arg os "$os" --arg base "$base" --arg nginx "$nginx" --arg nginx_sha "${nginx:+$(nginx_src_sha "$nginx")}" \
+	os_vars[$os]=$(jq -c --arg os "$os" --arg base "$base" --arg nginx "$nginx" --arg nginx_sha "$nginx_sha" \
 		'. + {OS: $os, NGINX_BASE_DIGEST: $base, NGINX_VERSION: $nginx, NGINX_SRC_SHA256: $nginx_sha}' <<<"$common")
 done
 [ ${#os_vars[@]} -gt 0 ] || { log "no OS matches '$only_os'"; exit 1; }
-
-expected_labels() {
-	jq -c -n --arg v "$1" --argjson vars "$2" --argjson exts "$3" '
-		($v != "nginx") as $src
-		| {grpc: "GRPC_VERSION", redis: "REDIS_VERSION", apcu: "APCU_VERSION", mongodb: "MONGODB_VERSION", opentelemetry: "OPENTELEMETRY_VERSION", protobuf: "PROTOBUF_VERSION"} as $ev
-		| {"org.opencontainers.image.base.digest": $vars.NGINX_BASE_DIGEST}
-		+ (if $src then {"net.mintopia.php.source": "php-src", "net.mintopia.php.tag": $vars.PHP_TAG, "net.mintopia.pie.version": $vars.PIE_VERSION} else {} end)
-		+ (if $src and $v == "frankenphp" and $vars.FRANKENPHP_SRC_VERSION then {"net.mintopia.frankenphp.version": $vars.FRANKENPHP_SRC_VERSION, "net.mintopia.coraza-caddy.version": $vars.CORAZA_CADDY_VERSION, "net.mintopia.crs.version": $vars.CRS_VERSION} else {} end)
-		+ (if $v == "nginx" then {} else [$exts[] | select($ev[.]) | {key: "net.mintopia.ext.\(.).version", value: $vars[$ev[.]]}] | from_entries end)
-		+ (if $v == "nginx" or $v == "php-fpm-nginx" then {"net.mintopia.nginx.version": $vars.NGINX_VERSION} else {} end)
-		+ (if $v == "nginx" or $v == "php-fpm-nginx" then {"net.mintopia.modsecurity-nginx.version": $vars.MODSECURITY_NGINX_VERSION, "net.mintopia.crs.version": $vars.CRS_VERSION} else {} end)
-		+ (if ($v == "nginx" or $v == "php-fpm-nginx") and $vars.OS == "alpine" then {"net.mintopia.libmodsecurity.version": $vars.LIBMODSECURITY_VERSION} else {} end)
-		+ (if $v == "php-fpm-nginx" then {"net.mintopia.s6.version": $vars.S6_OVERLAY_VERSION} else {} end)'
-}
 
 # "X.Y.Z os" for every patch release published to GHCR
 published_patches() {
@@ -196,7 +185,7 @@ plan() {
 		if [ -z "$frankenphp_src" ]; then
 			fp=$(github_release php/frankenphp)
 			# pins the tarball the build fetches to the one seen here
-			sha=$(safe "$(curl -fsSL --retry 3 "https://github.com/php/frankenphp/archive/refs/tags/v$fp.tar.gz" | sha256sum | cut -d' ' -f1)")
+			pin "https://github.com/php/frankenphp/archive/refs/tags/v$fp.tar.gz"; sha=$pin
 			frankenphp_src=$(jq -c -n --arg v "$fp" --arg s "$sha" '{FRANKENPHP_SRC_VERSION: $v, FRANKENPHP_SRC_SHA256: $s}')
 		fi
 		src_vars=$(jq -c --argjson fp "$frankenphp_src" '. + $fp' <<<"$src_vars")
@@ -215,7 +204,8 @@ plan() {
 			minor=$(printf '%s\n' "$minor" "$nginx_minor" | sort -V | head -1)
 			nginx=$(apk_version "https://nginx.org/packages/alpine/v$minor/main/x86_64/APKINDEX.tar.gz" nginx)
 			base=$(digest "alpine:$minor")
-			vars=$(jq -c --arg nginx "$nginx" --arg nginx_sha "$(nginx_src_sha "$nginx")" --arg alpine "$minor" --arg base "$base" \
+			pin "https://nginx.org/download/nginx-$nginx.tar.gz"; nginx_sha=$pin
+			vars=$(jq -c --arg nginx "$nginx" --arg nginx_sha "$nginx_sha" --arg alpine "$minor" --arg base "$base" \
 				'. + {NGINX_VERSION: $nginx, NGINX_SRC_SHA256: $nginx_sha, ALPINE_VERSION: $alpine, NGINX_BASE_DIGEST: $base}' <<<"$vars")
 		fi
 		if ! $patch; then
@@ -316,6 +306,8 @@ else
 	# one libgrpc build per OS and arch, from any lane whose version has grpc (ADR 0030)
 	libgrpc=$(jq -c --argjson m "$matrix" '[.[].products[] | select($m[.version | split(".")[:2] | join(".")].extensions | index("grpc"))]
 		| unique_by([.os, .arch]) | map({os, arch, vars})' <<<"$plans")
-	{ echo "plans=$plans"; echo "versions=$(jq -c keys <<<"$plans")"; echo "libgrpc=$libgrpc"; } >> "$GITHUB_OUTPUT"
+	# and one modsecurity-nginx build per OS and arch (ADR 0038)
+	modsecurity=$(jq -c '[.[].products[]] | unique_by([.os, .arch]) | map({os, arch, vars})' <<<"$plans")
+	{ echo "plans=$plans"; echo "versions=$(jq -c keys <<<"$plans")"; echo "libgrpc=$libgrpc"; echo "modsecurity=$modsecurity"; } >> "$GITHUB_OUTPUT"
 	log "$(jq -r 'to_entries | map("\(.key): \(.value.lanes | length) lanes, \(.value.merges | length) merges, \(.value.products | length) product lanes") | join("; ")' <<<"$plans")"
 fi

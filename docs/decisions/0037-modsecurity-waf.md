@@ -1,6 +1,6 @@
 # Decision: ModSecurity WAF through Coraza in FrankenPHP and libmodsecurity in nginx
 
-Status: superseded in part by 0038 (the Alpine libmodsecurity source)
+Status: superseded
 Date: 2026-12-10
 
 ## Context
@@ -8,7 +8,7 @@ Users want a web application firewall running the OWASP Core Rule Set (CRS) in f
 
 ## Decision
 - `frankenphp` compiles in Coraza through `coraza-caddy`. Coraza is OWASP's Go engine and runs ModSecurity SecLang rules.
-- `nginx` and `php-fpm-nginx` use the distro's libmodsecurity v3 with the ModSecurity-nginx connector. The connector is built from source as a dynamic module against `NGINX_VERSION`. `MODSECURITY_NGINX_VERSION` is tracked in `versions.json` and recorded in `net.mintopia.modsecurity-nginx.version`.
+- `nginx` and `php-fpm-nginx` use the distro's libmodsecurity v3 (ADR 0038 builds it from source on Alpine, which has none) with the ModSecurity-nginx connector. The connector is built from source as a dynamic module against `NGINX_VERSION`. `MODSECURITY_NGINX_VERSION` is tracked by `scripts/resolve-matrix.sh` (with the other tool versions, not in `versions.json`) and recorded in `net.mintopia.modsecurity-nginx.version`.
 - Both engines load one pinned CRS release from disk at `/etc/modsecurity/crs/`. Coraza does not use its embedded copy. `CRS_VERSION` is tracked and recorded in `net.mintopia.crs.version`.
 - All three images share one config layout and env surface: `/etc/modsecurity/`, user rules in `/etc/modsecurity.d/`, and `MODSECURITY_*` variables. `MODSECURITY_RULE_ENGINE` defaults to `Off`, which renders no WAF config.
 - The WAF is always installed, so there is no separate tag.
