@@ -85,14 +85,21 @@ if [ -d /etc/nginx/templates ]; then
 		[ -f /proc/net/if_inet6 ] || NGINX_RESOLVER="${NGINX_RESOLVER}ipv6=off "
 		NGINX_RESOLVER="resolver ${NGINX_RESOLVER}valid=10s;"
 	fi
-	export NGINX_STATUS_LOCATIONS NGINX_REAL_IP NGINX_TRUSTED_GEO NGINX_RESOLVER NGINX_USER_DIRECTIVE
+	NGINX_MODSECURITY=
+	NGINX_LOG_LEVEL=warn
+	# the connector logs rule matches at info, except the one that blocks
+	if [ "$MODSECURITY_RULE_ENGINE" != Off ]; then
+		NGINX_MODSECURITY="modsecurity on; modsecurity_rules_file ${MODSECURITY_RENDER_DIR}/main.conf;"
+		NGINX_LOG_LEVEL=info
+	fi
+	export NGINX_LOG_LEVEL NGINX_MODSECURITY NGINX_STATUS_LOCATIONS NGINX_REAL_IP NGINX_TRUSTED_GEO NGINX_RESOLVER NGINX_USER_DIRECTIVE
 	# rendered under /run so /etc can be read-only; config stays root-owned, only var/ (pid, temp) is writable by PUID
 	mkdir -p /run/nginx/var && chmod 1777 /run/nginx/var
 	find /etc/nginx/templates -name '*.template' | while read -r template; do
 		target="/run/nginx/${template#/etc/nginx/templates/}"
 		mkdir -p "$(dirname "$target")"
 		# shellcheck disable=SC2016
-		envsubst '${NGINX_LISTEN} ${APP_PUBLIC_PATH} ${NGINX_USER_DIRECTIVE} ${PHP_FPM_HOST} ${PHP_FPM_PORT} ${PHP_POST_MAX_SIZE} ${NGINX_STATUS_LOCATIONS} ${NGINX_REAL_IP} ${NGINX_TRUSTED_GEO} ${NGINX_RESOLVER}' \
+		envsubst '${NGINX_LISTEN} ${APP_PUBLIC_PATH} ${NGINX_USER_DIRECTIVE} ${PHP_FPM_HOST} ${PHP_FPM_PORT} ${PHP_POST_MAX_SIZE} ${NGINX_STATUS_LOCATIONS} ${NGINX_REAL_IP} ${NGINX_TRUSTED_GEO} ${NGINX_RESOLVER} ${NGINX_MODSECURITY} ${NGINX_LOG_LEVEL}' \
 			< "$template" > "${target%.template}"
 	done
 fi

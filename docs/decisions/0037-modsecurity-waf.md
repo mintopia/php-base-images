@@ -1,6 +1,6 @@
 # Decision: ModSecurity WAF through Coraza in FrankenPHP and libmodsecurity in nginx
 
-Status: accepted
+Status: superseded in part by 0038 (the Alpine libmodsecurity source)
 Date: 2026-12-10
 
 ## Context

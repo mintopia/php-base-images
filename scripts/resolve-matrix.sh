@@ -121,8 +121,20 @@ coraza=$(github_release corazawaf/coraza-caddy)
 # pins the tarballs the build fetches to the ones seen here
 crs_sha=$(safe "$(curl -fsSL --retry 3 "https://github.com/coreruleset/coreruleset/archive/refs/tags/v$crs.tar.gz" | sha256sum | cut -d' ' -f1)")
 coraza_sha=$(safe "$(curl -fsSL --retry 3 "https://github.com/corazawaf/coraza-caddy/archive/refs/tags/v$coraza.tar.gz" | sha256sum | cut -d' ' -f1)")
-common=$(jq -n --arg crs "$crs" --arg crs_sha "$crs_sha" --arg coraza "$coraza" --arg coraza_sha "$coraza_sha" --arg redis "$redis" --arg apcu "$apcu" --arg mongodb "$mongodb" --arg otel "$otel" --arg protobuf "$protobuf" --arg s6 "$s6" --arg pie "$pie" --arg grpc "$grpc" --arg stamp "$(date -u +%F)" \
-	'{REDIS_VERSION: $redis, APCU_VERSION: $apcu, MONGODB_VERSION: $mongodb, OPENTELEMETRY_VERSION: $otel, PROTOBUF_VERSION: $protobuf, S6_OVERLAY_VERSION: $s6, PIE_VERSION: $pie, GRPC_VERSION: $grpc, CRS_VERSION: $crs, CRS_SHA256: $crs_sha, CORAZA_CADDY_VERSION: $coraza, CORAZA_CADDY_SHA256: $coraza_sha, PKG_STAMP: $stamp}')
+msn=$(github_release owasp-modsecurity/ModSecurity-nginx)
+msn_sha=$(safe "$(curl -fsSL --retry 3 "https://github.com/owasp-modsecurity/ModSecurity-nginx/releases/download/v$msn/ModSecurity-nginx-v$msn.tar.gz" | sha256sum | cut -d' ' -f1)")
+# libmodsecurity v3 only: the repo also tags v2. Alpine builds it from source (ADR 0038); Debian uses its package
+libmodsec=$(github_release owasp-modsecurity/ModSecurity 3.)
+libmodsec_sha=$(safe "$(curl -fsSL --retry 3 "https://github.com/owasp-modsecurity/ModSecurity/releases/download/v$libmodsec/modsecurity-v$libmodsec.tar.gz" | sha256sum | cut -d' ' -f1)")
+
+declare -A nginx_src_shas
+# nginx source for the connector, pinned to the tarball seen here
+nginx_src_sha() {
+	[ -n "${nginx_src_shas[$1]:-}" ] || nginx_src_shas[$1]=$(safe "$(curl -fsSL --retry 3 "https://nginx.org/download/nginx-$1.tar.gz" | sha256sum | cut -d' ' -f1)")
+	printf '%s' "${nginx_src_shas[$1]}"
+}
+common=$(jq -n --arg crs "$crs" --arg crs_sha "$crs_sha" --arg coraza "$coraza" --arg coraza_sha "$coraza_sha" --arg msn "$msn" --arg msn_sha "$msn_sha" --arg libmodsec "$libmodsec" --arg libmodsec_sha "$libmodsec_sha" --arg redis "$redis" --arg apcu "$apcu" --arg mongodb "$mongodb" --arg otel "$otel" --arg protobuf "$protobuf" --arg s6 "$s6" --arg pie "$pie" --arg grpc "$grpc" --arg stamp "$(date -u +%F)" \
+	'{REDIS_VERSION: $redis, APCU_VERSION: $apcu, MONGODB_VERSION: $mongodb, OPENTELEMETRY_VERSION: $otel, PROTOBUF_VERSION: $protobuf, S6_OVERLAY_VERSION: $s6, PIE_VERSION: $pie, GRPC_VERSION: $grpc, CRS_VERSION: $crs, CRS_SHA256: $crs_sha, CORAZA_CADDY_VERSION: $coraza, CORAZA_CADDY_SHA256: $coraza_sha, MODSECURITY_NGINX_VERSION: $msn, MODSECURITY_NGINX_SHA256: $msn_sha, LIBMODSECURITY_VERSION: $libmodsec, LIBMODSECURITY_SHA256: $libmodsec_sha, PKG_STAMP: $stamp}')
 
 declare -A os_vars
 for os in alpine trixie; do
@@ -136,8 +148,8 @@ for os in alpine trixie; do
 			nginx=$(deb_version https://nginx.org/packages/debian/dists/trixie/nginx/binary-amd64/Packages.gz nginx gzip)
 			;;
 	esac
-	os_vars[$os]=$(jq -c --arg os "$os" --arg base "$base" --arg nginx "$nginx" \
-		'. + {OS: $os, NGINX_BASE_DIGEST: $base, NGINX_VERSION: $nginx}' <<<"$common")
+	os_vars[$os]=$(jq -c --arg os "$os" --arg base "$base" --arg nginx "$nginx" --arg nginx_sha "${nginx:+$(nginx_src_sha "$nginx")}" \
+		'. + {OS: $os, NGINX_BASE_DIGEST: $base, NGINX_VERSION: $nginx, NGINX_SRC_SHA256: $nginx_sha}' <<<"$common")
 done
 [ ${#os_vars[@]} -gt 0 ] || { log "no OS matches '$only_os'"; exit 1; }
 
@@ -150,6 +162,8 @@ expected_labels() {
 		+ (if $src and $v == "frankenphp" and $vars.FRANKENPHP_SRC_VERSION then {"net.mintopia.frankenphp.version": $vars.FRANKENPHP_SRC_VERSION, "net.mintopia.coraza-caddy.version": $vars.CORAZA_CADDY_VERSION, "net.mintopia.crs.version": $vars.CRS_VERSION} else {} end)
 		+ (if $v == "nginx" then {} else [$exts[] | select($ev[.]) | {key: "net.mintopia.ext.\(.).version", value: $vars[$ev[.]]}] | from_entries end)
 		+ (if $v == "nginx" or $v == "php-fpm-nginx" then {"net.mintopia.nginx.version": $vars.NGINX_VERSION} else {} end)
+		+ (if $v == "nginx" or $v == "php-fpm-nginx" then {"net.mintopia.modsecurity-nginx.version": $vars.MODSECURITY_NGINX_VERSION, "net.mintopia.crs.version": $vars.CRS_VERSION} else {} end)
+		+ (if ($v == "nginx" or $v == "php-fpm-nginx") and $vars.OS == "alpine" then {"net.mintopia.libmodsecurity.version": $vars.LIBMODSECURITY_VERSION} else {} end)
 		+ (if $v == "php-fpm-nginx" then {"net.mintopia.s6.version": $vars.S6_OVERLAY_VERSION} else {} end)'
 }
 
@@ -201,8 +215,8 @@ plan() {
 			minor=$(printf '%s\n' "$minor" "$nginx_minor" | sort -V | head -1)
 			nginx=$(apk_version "https://nginx.org/packages/alpine/v$minor/main/x86_64/APKINDEX.tar.gz" nginx)
 			base=$(digest "alpine:$minor")
-			vars=$(jq -c --arg nginx "$nginx" --arg alpine "$minor" --arg base "$base" \
-				'. + {NGINX_VERSION: $nginx, ALPINE_VERSION: $alpine, NGINX_BASE_DIGEST: $base}' <<<"$vars")
+			vars=$(jq -c --arg nginx "$nginx" --arg nginx_sha "$(nginx_src_sha "$nginx")" --arg alpine "$minor" --arg base "$base" \
+				'. + {NGINX_VERSION: $nginx, NGINX_SRC_SHA256: $nginx_sha, ALPINE_VERSION: $alpine, NGINX_BASE_DIGEST: $base}' <<<"$vars")
 		fi
 		if ! $patch; then
 			for arch in amd64 arm64; do
