@@ -1,5 +1,5 @@
 # syntax=docker/dockerfile:1
-# zts, fpm, zts-frankenphp and ext are bake contexts on php-src.Dockerfile targets
+# zts, fpm, zts-frankenphp, ext, crs and modsecurity-nginx are bake contexts on php-src.Dockerfile targets
 # hadolint global ignore=DL3022
 ARG ALPINE_VERSION=3
 
@@ -60,7 +60,8 @@ RUN --mount=type=bind,from=ext,source=/deps,target=/tmp/deps \
     && f=/usr/local/bin/frankenphp \
     && { setpriv --bounding-set=-all "$f" version >/dev/null 2>&1 || { cp "$f" "$f.new" && mv "$f.new" "$f"; }; } \
     && setpriv --bounding-set=-all "$f" version
-COPY --link rootfs/common/ rootfs/php/ rootfs/frankenphp/ /
+COPY --link rootfs/common/ rootfs/php/ rootfs/frankenphp/ rootfs/modsecurity/ /
+COPY --link --from=crs / /etc/modsecurity/
 ENV APP_ROOT=/app \
     HOME=/tmp \
     PHP_MEMORY_LIMIT=256M \
@@ -114,11 +115,16 @@ FROM php-fpm AS php-fpm-nginx
 ARG NGINX_VERSION
 ADD --checksum=sha256:ff7cf138acc09f2a5029300ab713fe6a1440605fca72e2bab76a4da9206fec87 https://nginx.org/keys/nginx_signing.rsa.pub /etc/apk/keys/
 # hadolint ignore=DL3018
-RUN printf '@nginx https://nginx.org/packages/alpine/v%s/main\n' "$(cut -d. -f1,2 /etc/alpine-release)" >> /etc/apk/repositories \
-    && apk add --no-cache "nginx@nginx~${NGINX_VERSION}" gettext-envsubst \
+RUN --mount=type=bind,from=modsecurity-nginx,source=/deps,target=/tmp/deps \
+    printf '@nginx https://nginx.org/packages/alpine/v%s/main\n' "$(cut -d. -f1,2 /etc/alpine-release)" >> /etc/apk/repositories \
+    && { echo "nginx@nginx~${NGINX_VERSION}" gettext-envsubst; cat /tmp/deps/*; } > /tmp/pkgs \
+    && xargs apk add --no-cache < /tmp/pkgs \
+    && rm /tmp/pkgs \
     && rm /etc/nginx/conf.d/default.conf
 COPY --link --from=s6 /s6/ /
-COPY --link rootfs/nginx/ rootfs/s6/ /
+COPY --link --from=modsecurity-nginx /usr/ /usr/
+COPY --link rootfs/nginx/ rootfs/s6/ rootfs/modsecurity/ /
+COPY --link --from=crs / /etc/modsecurity/
 ENV PHP_FPM_HOST=127.0.0.1 \
     PHP_FPM_PORT=9000 \
     PHP_FPM_STATUS_ALLOW="127.0.0.1 ::1" \
@@ -134,11 +140,16 @@ ARG PKG_STAMP
 ARG NGINX_VERSION
 ADD --checksum=sha256:ff7cf138acc09f2a5029300ab713fe6a1440605fca72e2bab76a4da9206fec87 https://nginx.org/keys/nginx_signing.rsa.pub /etc/apk/keys/
 # hadolint ignore=DL3018
-RUN printf '@nginx https://nginx.org/packages/alpine/v%s/main\n' "$(cut -d. -f1,2 /etc/alpine-release)" >> /etc/apk/repositories \
+RUN --mount=type=bind,from=modsecurity-nginx,source=/deps,target=/tmp/deps \
+    printf '@nginx https://nginx.org/packages/alpine/v%s/main\n' "$(cut -d. -f1,2 /etc/alpine-release)" >> /etc/apk/repositories \
     && apk upgrade --no-cache \
-    && apk add --no-cache "nginx@nginx~${NGINX_VERSION}" gettext-envsubst setpriv \
+    && { echo "nginx@nginx~${NGINX_VERSION}" gettext-envsubst setpriv; cat /tmp/deps/*; } > /tmp/pkgs \
+    && xargs apk add --no-cache < /tmp/pkgs \
+    && rm /tmp/pkgs \
     && rm /etc/nginx/conf.d/default.conf
-COPY --link rootfs/common/ rootfs/nginx/ /
+COPY --link --from=modsecurity-nginx /usr/ /usr/
+COPY --link rootfs/common/ rootfs/nginx/ rootfs/modsecurity/ /
+COPY --link --from=crs / /etc/modsecurity/
 ENV APP_ROOT=/app \
     PHP_FPM_HOST=php-fpm \
     PHP_FPM_PORT=9000 \

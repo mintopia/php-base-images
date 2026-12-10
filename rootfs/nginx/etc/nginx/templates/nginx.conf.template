@@ -1,6 +1,7 @@
 ${NGINX_USER_DIRECTIVE}
+load_module /usr/lib/nginx/modules/ngx_http_modsecurity_module.so;
 worker_processes auto;
-error_log stderr warn;
+error_log stderr ${NGINX_ERROR_LOG_LEVEL};
 pid /run/nginx/var/nginx.pid;
 
 events {
@@ -12,6 +13,7 @@ http {
     default_type application/octet-stream;
     access_log /dev/stdout;
     server_tokens off;
+    ${NGINX_MODSECURITY}
     sendfile on;
     tcp_nopush on;
     keepalive_timeout 65;

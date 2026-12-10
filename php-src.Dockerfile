@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1
 # PHP, FrankenPHP and PIE extensions built from source, and the zts/fpm/frankenphp bases the OS Dockerfiles build on.
-# Product stages (php, frankenphp, libgrpc, ext-*) are FROM scratch and hold only their files; a bake context can replace each (ADR 0023).
+# Product stages (php, frankenphp, libgrpc, modsecurity-nginx, ext-*) are FROM scratch and hold only their files; a bake context can replace each (ADR 0023).
 ARG PHP_TAG
 ARG OS=alpine
 ARG ALPINE_VERSION=3
@@ -152,6 +152,38 @@ RUN --mount=type=bind,source=build,target=/build --mount=type=secret,id=github_t
 FROM scratch AS libgrpc
 COPY --from=build-libgrpc /opt/grpc/ /opt/grpc/
 
+# independent of PHP, so one build per OS and arch is shared by every PHP version (ADR 0038)
+# hadolint ignore=DL3006
+FROM os-${OS} AS build-modsecurity-nginx
+ARG NGINX_VERSION
+ARG NGINX_SRC_SHA256
+ARG MODSECURITY_NGINX_VERSION
+ARG MODSECURITY_NGINX_SHA256
+ARG LIBMODSECURITY_VERSION
+ARG LIBMODSECURITY_SHA256
+ADD --checksum=sha256:${NGINX_SRC_SHA256} https://nginx.org/download/nginx-${NGINX_VERSION}.tar.gz /tmp/nginx.tar.gz
+ADD --checksum=sha256:${MODSECURITY_NGINX_SHA256} https://github.com/owasp-modsecurity/ModSecurity-nginx/releases/download/v${MODSECURITY_NGINX_VERSION}/ModSecurity-nginx-v${MODSECURITY_NGINX_VERSION}.tar.gz /tmp/connector.tar.gz
+ADD --checksum=sha256:${LIBMODSECURITY_SHA256} https://github.com/owasp-modsecurity/ModSecurity/releases/download/v${LIBMODSECURITY_VERSION}/modsecurity-v${LIBMODSECURITY_VERSION}.tar.gz /tmp/libmodsecurity.tar.gz
+RUN --mount=type=bind,source=build,target=/build \
+    /build/modsecurity-nginx.sh
+
+FROM scratch AS modsecurity-nginx
+COPY --from=build-modsecurity-nginx /out/ /
+
+# not slow, so not a cached product; here so the OS Dockerfiles build only final images (ADR 0003)
+FROM --platform=$BUILDPLATFORM alpine:3 AS build-crs
+ARG CRS_VERSION
+ARG CRS_SHA256
+ADD --checksum=sha256:${CRS_SHA256} https://github.com/coreruleset/coreruleset/archive/refs/tags/v${CRS_VERSION}.tar.gz /tmp/crs.tar.gz
+WORKDIR /tmp/crs
+RUN tar -xzf /tmp/crs.tar.gz --strip-components 1 \
+    && mkdir -p /out/crs \
+    && mv crs-setup.conf.example /out/crs-setup.conf \
+    && mv rules plugins /out/crs/
+
+FROM scratch AS crs
+COPY --from=build-crs /out/ /
+
 FROM golang:${GO_VERSION}-${OS} AS golang
 
 FROM golang AS frankenphp-src
@@ -159,7 +191,17 @@ ARG FRANKENPHP_SRC_VERSION
 ARG FRANKENPHP_SRC_SHA256
 ADD --checksum=sha256:${FRANKENPHP_SRC_SHA256} https://github.com/php/frankenphp/archive/refs/tags/v${FRANKENPHP_SRC_VERSION}.tar.gz /tmp/frankenphp.tar.gz
 WORKDIR /usr/src/frankenphp
+ARG CORAZA_CADDY_VERSION
+ARG CORAZA_CADDY_SHA256
+ADD --checksum=sha256:${CORAZA_CADDY_SHA256} https://github.com/corazawaf/coraza-caddy/archive/refs/tags/v${CORAZA_CADDY_VERSION}.tar.gz /tmp/coraza-caddy.tar.gz
+# the module cache is the only network access (GOPROXY=off later), so Coraza resolves here, from the checksummed tarball
+# hadolint ignore=DL3062
 RUN tar -xzf /tmp/frankenphp.tar.gz --strip-components 1 \
+    && mkdir coraza-caddy \
+    && tar -xzf /tmp/coraza-caddy.tar.gz -C coraza-caddy --strip-components 1 \
+    && printf 'package main\n\nimport _ "github.com/corazawaf/coraza-caddy/v2"\n' > caddy/frankenphp/coraza.go \
+    && go -C caddy mod edit -replace github.com/corazawaf/coraza-caddy/v2=../coraza-caddy \
+    && go -C caddy get github.com/corazawaf/coraza-caddy/v2@v${CORAZA_CADDY_VERSION} \
     && go -C caddy mod download
 
 FROM php-dev AS build-frankenphp

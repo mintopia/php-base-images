@@ -521,12 +521,24 @@ const nginx_ = [
   ['PHP_POST_MAX_SIZE', '<code>32M</code>', 'nginx\'s <code>client_max_body_size</code>. Also <code>post_max_size</code> in PHP.'],
   ['NGINX_STATUS_PATH', 'unset, which is off', 'Path of nginx\'s <code>stub_status</code> page.'],
   ['PHP_FPM_STATUS_ALLOW', '<code>127.0.0.1 ::1</code>', 'Space-separated addresses or CIDR ranges that can reach the status and ping paths. Everyone else gets 403.'],
+  ['MODSECURITY_RULE_ENGINE', '<code>Off</code>', '<code>Off</code>, <code>DetectionOnly</code> or <code>On</code>. Turns on the OWASP Core Rule Set firewall. See <a href="#modsecurity">ModSecurity</a>.'],
+  ['NGINX_ERROR_LOG_LEVEL', '<code>warn</code>, or <code>info</code> while ModSecurity is on', 'Level of nginx\'s error log: <code>debug</code>, <code>info</code>, <code>notice</code>, <code>warn</code>, <code>error</code>, <code>crit</code>, <code>alert</code> or <code>emerg</code>. ModSecurity matches are logged at <code>info</code>.'],
+];
+const exclusion = `SecRule REQUEST_URI "@beginsWith /admin/editor" \\
+  "id:1000100,phase:1,pass,nolog,ctl:ruleRemoveById=941100"`;
+const modsec = [
+  ['MODSECURITY_RULE_ENGINE', '<code>Off</code>', '<code>Off</code>, <code>DetectionOnly</code> or <code>On</code>.'],
+  ['MODSECURITY_PARANOIA_LEVEL', '<code>1</code>', 'CRS paranoia level, 1 to 4. Higher levels run stricter rules and raise false positives.'],
+  ['MODSECURITY_INBOUND_ANOMALY_THRESHOLD', '<code>5</code>', 'Request anomaly score at which <code>On</code> blocks. One critical match scores 5, so the default blocks on the first one. A positive whole number.'],
+  ['MODSECURITY_OUTBOUND_ANOMALY_THRESHOLD', '<code>4</code>', 'The same for responses. Response bodies are not inspected, so this only matters for rules that read response headers. A positive whole number.'],
+  ['MODSECURITY_AUDIT_LOG', '<code>Off</code>', '<code>On</code> writes a JSON audit entry to stdout for each transaction that matched a rule. <code>Off</code> or <code>On</code>.'],
 ];
 const franken_ = [
   ['SERVER_NAME', '<code>:8080</code>', 'Address Caddy serves. Set a hostname and Caddy gets and renews its certificate. Port 80 and 443 must reach the container for that.'],
   ['FRANKENPHP_CONFIG', 'unset', 'Goes inside the <code>frankenphp</code> block, for example <code>worker ./public/index.php</code>.'],
   ['LARAVEL_OCTANE', 'unset', '<code>true</code> serves the app through Laravel Octane\'s worker. See <a href="#octane">Laravel</a>.'],
   ['LARAVEL_OCTANE_WORKERS', 'unset', 'Number of Octane workers. Unset, FrankenPHP starts two per CPU the container may use.'],
+  ['MODSECURITY_RULE_ENGINE', '<code>Off</code>', '<code>Off</code>, <code>DetectionOnly</code> or <code>On</code>. Turns on the OWASP Core Rule Set firewall. See <a href="#modsecurity">ModSecurity</a>.'],
   ['CADDY_GLOBAL_OPTIONS', 'unset', 'Goes inside the global options block.'],
   ['CADDY_EXTRA_CONFIG', 'unset', 'Top-level Caddyfile config, outside any site block.'],
   ['CADDY_SERVER_EXTRA_DIRECTIVES', 'unset', 'Directives in the site block, before PHP is served.'],
@@ -548,6 +560,7 @@ const toc = [
     ['settings', 'Settings by image'],
     ['proxies', 'Behind a proxy'],
     ['hardened', 'Non-root and read-only'],
+    ['modsecurity', 'ModSecurity'],
     ['status', 'Status pages'],
     ['logs', 'Logs'],
   ]],
@@ -825,6 +838,34 @@ const toc = [
           <p class="muted">nginx renders its config into <code>/run/nginx</code>. Extra <code>*.conf</code> files mounted in <code>/etc/nginx/conf.d/</code> are still included. With FrankenPHP's automatic HTTPS, use a volume for <code>/data</code> so certificates survive restarts.</p>
         </section>
 
+        <section id="modsecurity">
+          <h3>ModSecurity</h3>
+          <p>The <code>frankenphp</code>, <code>nginx</code> and <code>php-fpm-nginx</code> images carry a web application firewall with one pinned release of the <a href="https://coreruleset.org">OWASP Core Rule Set</a> (CRS) v4. <code>frankenphp</code> runs it in <a href="https://coraza.io">Coraza</a>, an engine for ModSecurity rules. The two nginx images run it in libmodsecurity v3 through nginx's ModSecurity connector, which is always loaded. It is off until you set <code>MODSECURITY_RULE_ENGINE</code>.</p>
+          <ul>
+            <li><code>Off</code> (default): no WAF config is rendered and requests are not inspected.</li>
+            <li><code>DetectionOnly</code>: every request is inspected and rule matches are logged, but nothing is blocked. Start here to see what the rules would do to your traffic.</li>
+            <li><code>On</code>: requests that reach the CRS anomaly threshold get a 403 before PHP runs.</li>
+          </ul>
+          <p>Any other value stops the container at start-up. The WAF runs before PHP. In <code>frankenphp</code> matches go to the container log as Caddy JSON lines, with the client address Caddy resolved. In the nginx images they go to nginx's error log at <code>info</code>, so while the engine is on the error log level defaults to <code>info</code> for everything, not just the WAF, and a busy site logs more. Set <code>NGINX_ERROR_LOG_LEVEL=warn</code> to quieten it and read matches from <code>MODSECURITY_AUDIT_LOG</code> instead. The client address is the one nginx resolved. <code>TRUSTED_PROXIES</code> applies to both. Response bodies are not inspected. Request bodies over <code>PHP_POST_MAX_SIZE</code> (at most 1 GiB) are rejected while it is on.</p>
+          <div class="table-wrap" tabindex="0" role="region" aria-label="ModSecurity variables"><table class="env">
+            <thead><tr><th scope="col">Variable</th><th scope="col">Default</th><th scope="col">What it does</th></tr></thead>
+            <tbody>{modsec.map(([n, d, w]) => <tr><td class="mono">{n}</td><td set:html={d} /><td set:html={w} /></tr>)}</tbody>
+          </table></div>
+          <p>Invalid values stop the container at start-up, whatever the engine mode.</p>
+          <h4 id="modsecurity-tuning">Tuning</h4>
+          <p>The CRS flags legitimate traffic on most real applications. Tune with <code>DetectionOnly</code> before you block.</p>
+          <ol>
+            <li>Set <code>MODSECURITY_RULE_ENGINE=DetectionOnly</code> and <code>MODSECURITY_AUDIT_LOG=On</code>, then run normal traffic: your tests, the admin area, uploads, API clients.</li>
+            <li>Read the matches in the container log. Each names the rule <code>id</code>, the matched data and the URI. The audit entries on stdout carry the whole request.</li>
+            <li>Exclude what is legitimate. Put <code>.conf</code> files in <code>/etc/modsecurity.d/</code>. Files named <code>*-after-crs.conf</code> load after the CRS and can use <code>SecRuleRemoveById</code> or <code>SecRuleUpdateTargetById</code>. All other files load before it, for runtime exclusions such as <code>ctl:ruleRemoveById</code> and for your own rules. This is the layout of the <code>owasp/modsecurity-crs</code> images, so their <code>REQUEST-900-EXCLUSION-RULES-BEFORE-CRS.conf</code> and <code>RESPONSE-999-EXCLUSION-RULES-AFTER-CRS.conf</code> files work unchanged. Rule ids and files are read at start, so restart to apply changes.</li>
+            <li>Repeat until a normal run logs nothing. Raise <code>MODSECURITY_PARANOIA_LEVEL</code> one step at a time and repeat the run. To accept more partial matches before blocking, raise <code>MODSECURITY_INBOUND_ANOMALY_THRESHOLD</code>.</li>
+            <li>Switch to <code>On</code>. Keep the audit log on for a while and watch for 403s you did not expect.</li>
+          </ol>
+          <Code lang="modsecurity.d/exclusions.conf" code={exclusion} />
+          <p>The WAF covers the image's own site. For a site you add to <code>frankenphp</code> through <code>Caddyfile.d</code> or <code>CADDY_EXTRA_CONFIG</code>, put <code>import waf</code> in its block. It is empty while the engine is <code>Off</code>. In the nginx images <code>modsecurity on</code> is set for the whole <code>http</code> block, so servers in your own <code>conf.d</code> files are covered too. Except that nginx runs <code>return</code> and <code>rewrite</code> directives first: a request that a <code>return</code> in your own config answers is logged by ModSecurity but is not blocked.</p>
+          <p class="muted">The configuration lives in <code>/etc/modsecurity/</code>: <code>modsecurity.conf</code>, <code>crs-setup.conf</code> and the rules under <code>crs/</code>. The settings that follow from the environment are rendered into <code>/tmp/modsecurity/</code> at start, so a read-only root needs a writable <code>/tmp</code>. The nginx images also need a writable <code>/run</code>, as always. The versions are in image labels: <code>net.mintopia.crs.version</code> for the CRS, <code>net.mintopia.coraza-caddy.version</code> for <code>frankenphp</code>, and <code>net.mintopia.modsecurity-nginx.version</code> for the nginx connector. On Alpine the nginx images also have <code>net.mintopia.libmodsecurity.version</code>, because Alpine has no libmodsecurity package and the image builds it from source. Debian uses its own package.</p>
+        </section>
+
         <section id="status">
           <h3>Status pages</h3>
           <p>Off until you set a path. How the page is reached depends on the variant.</p>
@@ -845,9 +886,9 @@ const toc = [
               <tbody>
                 <tr><td><code>cli</code></td><td>the script's output</td><td>PHP errors and warnings</td></tr>
                 <tr><td><code>php-fpm</code></td><td>nothing</td><td>php-fpm's request log, its own log and PHP errors</td></tr>
-                <tr><td><code>php-fpm-nginx</code></td><td>nginx's access log</td><td>nginx's error log, php-fpm's log and PHP errors</td></tr>
-                <tr><td><code>nginx</code></td><td>nginx's access log</td><td>nginx's error log</td></tr>
-                <tr><td><code>frankenphp</code></td><td>nothing</td><td>Caddy and FrankenPHP's JSON log, PHP errors included</td></tr>
+                <tr><td><code>php-fpm-nginx</code></td><td>nginx's access log</td><td>nginx's error log, ModSecurity matches included, php-fpm's log and PHP errors</td></tr>
+                <tr><td><code>nginx</code></td><td>nginx's access log</td><td>nginx's error log, ModSecurity matches included</td></tr>
+                <tr><td><code>frankenphp</code></td><td>nothing</td><td>Caddy and FrankenPHP's JSON log, PHP errors and ModSecurity matches included</td></tr>
               </tbody>
             </table>
           </div>
