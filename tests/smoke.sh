@@ -223,7 +223,7 @@ modsecurity_tuning_cases() {
 		curl -s -o /dev/null -G --data-urlencode "q=$ms_xss" "http://127.0.0.1:$port/"
 		if [ "$mode" = On ]; then
 			wait_log '"transaction"'
-			docker logs "$id" 2>/dev/null | grep '"transaction"' | head -1 | jq -e '.transaction.request.uri' >/dev/null || fail "audit entry on stdout is not JSON"
+			grep -m1 '"transaction"' <<<"$(docker logs "$id" 2>/dev/null)" | jq -e '.transaction.request.uri' >/dev/null || fail "audit entry on stdout is not JSON"
 		else
 			sleep 2
 			wait_log 'Inbound Anomaly Score'
