@@ -101,17 +101,10 @@ function "os_base" {
   result = { alpine = "docker.io/library/alpine:${ALPINE_VERSION}", trixie = "docker.io/library/debian:trixie-slim" }[OS]
 }
 
-function "modsecurity_args" {
+# the restored modsecurity-nginx product, else one built from php-src.Dockerfile
+function "modsecurity_nginx_contexts" {
   params = []
-  result = {
-    NGINX_SRC_SHA256         = NGINX_SRC_SHA256
-    MODSECURITY_NGINX_VERSION = MODSECURITY_NGINX_VERSION
-    MODSECURITY_NGINX_SHA256  = MODSECURITY_NGINX_SHA256
-    LIBMODSECURITY_VERSION    = LIBMODSECURITY_VERSION
-    LIBMODSECURITY_SHA256     = LIBMODSECURITY_SHA256
-    CRS_VERSION               = CRS_VERSION
-    CRS_SHA256                = CRS_SHA256
-  }
+  result = merge({ modsecurity-nginx = "target:product-modsecurity-nginx" }, products(["modsecurity-nginx"]))
 }
 
 function "modsecurity_labels" {
@@ -168,13 +161,12 @@ target "frankenphp" {
   inherits = ["_common"]
   target   = "frankenphp"
   tags     = [tag("frankenphp")]
-  args     = { CRS_VERSION = CRS_VERSION, CRS_SHA256 = CRS_SHA256 }
   labels = merge(php_labels(), {
     "net.mintopia.frankenphp.version"   = FRANKENPHP_SRC_VERSION
     "net.mintopia.coraza-caddy.version" = CORAZA_CADDY_VERSION
     "net.mintopia.crs.version"          = CRS_VERSION
   })
-  contexts = { zts-frankenphp = "target:src-frankenphp", ext = "target:src-ext" }
+  contexts = { zts-frankenphp = "target:src-frankenphp", ext = "target:src-ext", crs = "target:src-crs" }
 }
 
 target "php-fpm" {
@@ -189,8 +181,7 @@ target "php-fpm-nginx" {
   inherits = ["_common"]
   target   = "php-fpm-nginx"
   tags     = [tag("php-fpm-nginx")]
-  args     = modsecurity_args()
-  contexts = { fpm = "target:src-fpm", ext = "target:src-ext" }
+  contexts = merge({ fpm = "target:src-fpm", ext = "target:src-ext", crs = "target:src-crs" }, modsecurity_nginx_contexts())
   labels = merge(php_labels(), modsecurity_labels(), {
     "net.mintopia.nginx.version" = NGINX_VERSION
     "net.mintopia.s6.version"    = S6_OVERLAY_VERSION
@@ -202,7 +193,8 @@ target "nginx" {
   platforms  = PLATFORMS == "" ? [] : split(",", PLATFORMS)
   target     = "nginx"
   tags       = [tag("nginx")]
-  args       = merge({ NGINX_VERSION = NGINX_VERSION, ALPINE_VERSION = ALPINE_VERSION }, modsecurity_args())
+  args       = { NGINX_VERSION = NGINX_VERSION, ALPINE_VERSION = ALPINE_VERSION }
+  contexts   = merge({ crs = "target:src-crs" }, modsecurity_nginx_contexts())
   labels = merge(oci_labels(NGINX_VERSION), base_labels(os_base(), NGINX_BASE_DIGEST), modsecurity_labels(), {
     "net.mintopia.nginx.version" = NGINX_VERSION
   })
@@ -282,4 +274,24 @@ target "product-ext" {
 target "product-libgrpc" {
   inherits = ["_src"]
   target   = "libgrpc"
+}
+
+# like libgrpc, shared by every PHP version of an OS and arch, so built by its own job (ADR 0038)
+target "product-modsecurity-nginx" {
+  inherits = ["_src"]
+  target   = "modsecurity-nginx"
+  args = {
+    NGINX_VERSION             = NGINX_VERSION
+    NGINX_SRC_SHA256          = NGINX_SRC_SHA256
+    MODSECURITY_NGINX_VERSION = MODSECURITY_NGINX_VERSION
+    MODSECURITY_NGINX_SHA256  = MODSECURITY_NGINX_SHA256
+    LIBMODSECURITY_VERSION    = LIBMODSECURITY_VERSION
+    LIBMODSECURITY_SHA256     = LIBMODSECURITY_SHA256
+  }
+}
+
+target "src-crs" {
+  inherits = ["_src"]
+  target   = "crs"
+  args     = { CRS_VERSION = CRS_VERSION, CRS_SHA256 = CRS_SHA256 }
 }

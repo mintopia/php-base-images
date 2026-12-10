@@ -247,6 +247,12 @@ jobs:
         with:
           path: products/ext-protobuf
           key: ${{ steps.keys.outputs.ext-protobuf }}
+      # built by build.yml's modsecurity-nginx job (ADR 0038); missing, it is built inline
+      - uses: actions/cache/restore@v5
+        if: contains(env.TARGETS, 'nginx') && steps.keys.outputs.modsecurity-nginx != ''
+        with:
+          path: products/modsecurity-nginx
+          key: ${{ steps.keys.outputs.modsecurity-nginx }}
       - name: Restored products
         run: echo "PRODUCTS=$(find products -mindepth 1 -maxdepth 1 -printf '%f ' 2>/dev/null || true)" | tee -a "$GITHUB_ENV"
       # loaded without attestations: the docker exporter can't load an index

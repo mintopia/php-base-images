@@ -7,7 +7,7 @@ Date: 2026-10-24
 Only a few steps in a Lane are slow: compiling PHP, building FrankenPHP (Go), building grpc, and building PIE extensions. Their outputs are small file trees. Everything else is package installs and copies that take seconds. Caching whole image layers in a registry produced many cache refs, which needed their own cleanup, and inflated pull counts on the packages.
 
 ## Decision
-- Four build products exist for each PHP tag, OS and architecture (a leg): `php`, `frankenphp`, `ext-grpc` and `ext-<PIE extension>` for each PIE extension in the version's list.
+- Four build products exist for each PHP tag, OS and architecture (a leg): `php`, `frankenphp`, `ext-grpc` and `ext-<PIE extension>` for each PIE extension in the version's list. Two more do not depend on PHP, so each OS and architecture has one: `libgrpc` (ADR 0030) and `modsecurity-nginx` (ADR 0038).
   - `php`: the PHP install tree, its source tarball and runtime dependencies.
   - `frankenphp`: the binary (with Coraza compiled in) and libwatcher.
   - `ext-grpc` and `ext-<name>`: each extension's `.so`, ini files and runtime dependencies.

@@ -9,6 +9,7 @@ Each Variant needs the same compiled PHP, FrankenPHP and extensions, and only th
 ## Decision
 - `docker-bake.hcl` defines one target per Variant: `cli`, `php-fpm`, `php-fpm-nginx`, `frankenphp` and `nginx`. Each Lane builds the targets for its PHP version and OS.
 - `php-src.Dockerfile` holds every PHP stage: the `src` tarball, the `zts`, `fpm` and `zts-frankenphp` bases, the `ext` stage, and the build product stages (ADR 0023).
+- `php-src.Dockerfile` also holds the `modsecurity-nginx` product and the `crs` stage (ADR 0038), which do not depend on PHP.
 - `alpine.Dockerfile` and `trixie.Dockerfile` build only the final images. Their PHP inputs come from `php-src.Dockerfile` through bake `contexts` (`target:`).
 - Build product stages are `FROM scratch` and hold only their files. A restored product replaces its stage with a named context (ADR 0023).
 - Final-stage `COPY` steps use `--link`.
