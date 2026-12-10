@@ -138,6 +138,49 @@ modsecurity_cases() {
 	docker rm -f "$id" >/dev/null
 }
 
+# $@: docker run args shared by every case
+modsecurity_tuning_cases() {
+	local var bad err mode xss sqli traversal
+	xss='<script>alert(1)</script>'
+	sqli="1' OR '1'='1"
+	traversal='../../../etc/passwd'
+	for bad in MODSECURITY_PARANOIA_LEVEL=0 MODSECURITY_PARANOIA_LEVEL=5 MODSECURITY_PARANOIA_LEVEL=abc \
+		MODSECURITY_INBOUND_ANOMALY_THRESHOLD=0 MODSECURITY_INBOUND_ANOMALY_THRESHOLD=-1 MODSECURITY_INBOUND_ANOMALY_THRESHOLD=05 \
+		MODSECURITY_OUTBOUND_ANOMALY_THRESHOLD=high MODSECURITY_AUDIT_LOG=Relevant; do
+		var=${bad%%=*}
+		err=$(docker run --rm -e MODSECURITY_RULE_ENGINE=On -e "$bad" "$image" true 2>&1) && fail "$bad accepted"
+		[[ "$err" == *"$var must be "*", got '${bad#*=}'"* ]] || fail "$bad error was '$err'"
+	done
+	docker rm -f "$id" >/dev/null 2>&1 || true
+	start /app/public "$@" -e MODSECURITY_RULE_ENGINE=On -e MODSECURITY_INBOUND_ANOMALY_THRESHOLD=100 "$image"
+	http_ok
+	[ "$(curl -s -o /dev/null -w '%{http_code}' -G --data-urlencode "q=$xss" "http://127.0.0.1:$port/")" = 200 ] || fail "raised inbound threshold still blocked"
+	docker rm -f "$id" >/dev/null
+	for mode in Off On; do
+		start /app/public "$@" -e MODSECURITY_RULE_ENGINE=DetectionOnly -e MODSECURITY_AUDIT_LOG=$mode "$image"
+		http_ok
+		curl -s -o /dev/null -G --data-urlencode "q=$xss" "http://127.0.0.1:$port/"
+		if [ "$mode" = On ]; then
+			wait_log '"transaction"'
+			docker logs "$id" 2>/dev/null | grep '"transaction"' | head -1 | jq -e '.transaction.request.uri' >/dev/null || fail "audit entry on stdout is not JSON"
+		else
+			sleep 2
+			wait_log 'Inbound Anomaly Score'
+			! docker logs "$id" 2>/dev/null | grep -q '"transaction"' || fail "audit log Off wrote an entry"
+		fi
+		docker rm -f "$id" >/dev/null
+	done
+	mkdir -p "$work/modsec.d"
+	printf '%s\n' 'SecRule REQUEST_URI "@beginsWith /" "id:1000100,phase:1,pass,nolog,ctl:ruleRemoveByTag=attack-xss"' > "$work/modsec.d/REQUEST-900-EXCLUSION-RULES-BEFORE-CRS.conf"
+	printf '%s\n' 'SecRuleRemoveByTag attack-sqli' > "$work/modsec.d/RESPONSE-999-EXCLUSION-RULES-AFTER-CRS.conf"
+	start /app/public "$@" -v "$work/modsec.d:/etc/modsecurity.d:ro" -e MODSECURITY_RULE_ENGINE=On "$image"
+	http_ok
+	[ "$(curl -s -o /dev/null -w '%{http_code}' -G --data-urlencode "q=$xss" "http://127.0.0.1:$port/")" = 200 ] || fail "before-CRS exclusion did not stop the XSS block"
+	[ "$(curl -s -o /dev/null -w '%{http_code}' -G --data-urlencode "q=$sqli" "http://127.0.0.1:$port/")" = 200 ] || fail "after-CRS exclusion did not stop the SQLi block"
+	[ "$(curl -s -o /dev/null -w '%{http_code}' -G --data-urlencode "q=$traversal" "http://127.0.0.1:$port/")" = 403 ] || fail "exclusions disabled the rest of the CRS"
+	docker rm -f "$id" >/dev/null
+}
+
 case "$target" in
 	cli)
 		check_php
@@ -227,6 +270,7 @@ case "$target" in
 		empty=$(curl -fsS "${spoof[@]}" "http://127.0.0.1:$port/empty.php")
 		[ -z "$empty" ] || fail "empty headers reached PHP: $empty"
 		modsecurity_cases "${hardened[@]}" --tmpfs /data --tmpfs /config --tmpfs /tmp
+		modsecurity_tuning_cases "${hardened[@]}" --tmpfs /data --tmpfs /config --tmpfs /tmp
 		octane=(-e LARAVEL_OCTANE=true -v "$work/laravel:/app:ro")
 		! docker run --rm "${octane[@]}" -e FRANKENPHP_CONFIG='worker /app/public/index.php' "$image" true 2>/dev/null || fail "LARAVEL_OCTANE accepted a second worker"
 		docker run -d --name "$id" -p 127.0.0.1::8080 --cpus 2 "${hardened[@]}" --tmpfs /data --tmpfs /config --tmpfs /tmp \
