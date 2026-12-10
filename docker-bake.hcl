@@ -17,6 +17,10 @@ variable "ALPINE_VERSION" { default = "3" }
 variable "PKG_STAMP" { default = "" }
 variable "FRANKENPHP_SRC_VERSION" { default = "1.13.5" }
 variable "FRANKENPHP_SRC_SHA256" { default = "c853ae46bfa87a355a8dd3f18e25fb7e986a9fbff4b0ae70139b7fe6662f4a83" }
+variable "CORAZA_CADDY_VERSION" { default = "2.6.2" }
+variable "CORAZA_CADDY_SHA256" { default = "ce9040123573fcb21e5d5c64f4f4316187250efff6cda68f0b4b61143152b57c" }
+variable "CRS_VERSION" { default = "4.31.0" }
+variable "CRS_SHA256" { default = "ee97340420db67e0c090240dd1ece46a1e0636e959c0d4747491c971538da886" }
 variable "GO_VERSION" { default = "1.27" }
 variable "WATCHER_VERSION" { default = "0.14.5" }
 variable "WATCHER_SHA256" { default = "190bbe5e19923083db2beb3aa68f4e99a563c8f685d8037b0536780b0116c4d3" }
@@ -137,7 +141,12 @@ target "frankenphp" {
   inherits = ["_common"]
   target   = "frankenphp"
   tags     = [tag("frankenphp")]
-  labels   = merge(php_labels(), { "net.mintopia.frankenphp.version" = FRANKENPHP_SRC_VERSION })
+  args     = { CRS_VERSION = CRS_VERSION, CRS_SHA256 = CRS_SHA256 }
+  labels = merge(php_labels(), {
+    "net.mintopia.frankenphp.version"   = FRANKENPHP_SRC_VERSION
+    "net.mintopia.coraza-caddy.version" = CORAZA_CADDY_VERSION
+    "net.mintopia.crs.version"          = CRS_VERSION
+  })
   contexts = { zts-frankenphp = "target:src-frankenphp", ext = "target:src-ext" }
 }
 
@@ -183,6 +192,8 @@ target "_src" {
     PIE_VERSION            = PIE_VERSION
     FRANKENPHP_SRC_VERSION = FRANKENPHP_SRC_VERSION
     FRANKENPHP_SRC_SHA256  = FRANKENPHP_SRC_SHA256
+    CORAZA_CADDY_VERSION   = CORAZA_CADDY_VERSION
+    CORAZA_CADDY_SHA256    = CORAZA_CADDY_SHA256
     GO_VERSION             = GO_VERSION
     WATCHER_VERSION        = WATCHER_VERSION
     WATCHER_SHA256         = WATCHER_SHA256

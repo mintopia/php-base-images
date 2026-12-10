@@ -527,6 +527,7 @@ const franken_ = [
   ['FRANKENPHP_CONFIG', 'unset', 'Goes inside the <code>frankenphp</code> block, for example <code>worker ./public/index.php</code>.'],
   ['LARAVEL_OCTANE', 'unset', '<code>true</code> serves the app through Laravel Octane\'s worker. See <a href="#octane">Laravel</a>.'],
   ['LARAVEL_OCTANE_WORKERS', 'unset', 'Number of Octane workers. Unset, FrankenPHP starts two per CPU the container may use.'],
+  ['MODSECURITY_RULE_ENGINE', '<code>Off</code>', '<code>Off</code>, <code>DetectionOnly</code> or <code>On</code>. Turns on the OWASP Core Rule Set firewall. See <a href="#modsecurity">ModSecurity</a>.'],
   ['CADDY_GLOBAL_OPTIONS', 'unset', 'Goes inside the global options block.'],
   ['CADDY_EXTRA_CONFIG', 'unset', 'Top-level Caddyfile config, outside any site block.'],
   ['CADDY_SERVER_EXTRA_DIRECTIVES', 'unset', 'Directives in the site block, before PHP is served.'],
@@ -548,6 +549,7 @@ const toc = [
     ['settings', 'Settings by image'],
     ['proxies', 'Behind a proxy'],
     ['hardened', 'Non-root and read-only'],
+    ['modsecurity', 'ModSecurity'],
     ['status', 'Status pages'],
     ['logs', 'Logs'],
   ]],
@@ -825,6 +827,18 @@ const toc = [
           <p class="muted">nginx renders its config into <code>/run/nginx</code>. Extra <code>*.conf</code> files mounted in <code>/etc/nginx/conf.d/</code> are still included. With FrankenPHP's automatic HTTPS, use a volume for <code>/data</code> so certificates survive restarts.</p>
         </section>
 
+        <section id="modsecurity">
+          <h3>ModSecurity</h3>
+          <p>The <code>frankenphp</code> image carries a web application firewall: <a href="https://coraza.io">Coraza</a>, an engine that runs ModSecurity rules, with one pinned release of the <a href="https://coreruleset.org">OWASP Core Rule Set</a> (CRS) v4. It is off until you set <code>MODSECURITY_RULE_ENGINE</code>.</p>
+          <ul>
+            <li><code>Off</code> (default): no WAF config is rendered and requests are not inspected.</li>
+            <li><code>DetectionOnly</code>: every request is inspected and rule matches are logged, but nothing is blocked. Start here to see what the rules would do to your traffic.</li>
+            <li><code>On</code>: requests that reach the CRS anomaly threshold get a 403 before PHP runs.</li>
+          </ul>
+          <p>Any other value stops the container at start-up. The WAF runs first in the request chain. Matches go to the container log as Caddy JSON lines, with the client address Caddy resolved, so <code>TRUSTED_PROXIES</code> applies. Response bodies are not inspected. Request bodies over 12.5 MB are rejected while it is on.</p>
+          <p class="muted">The configuration lives in <code>/etc/modsecurity/</code>: <code>modsecurity.conf</code>, <code>crs-setup.conf</code> and the rules under <code>crs/</code>. The settings that follow from the environment are rendered into <code>/tmp/modsecurity/</code> at start, so a read-only root needs a writable <code>/tmp</code>. The CRS and Coraza versions are in the <code>net.mintopia.crs.version</code> and <code>net.mintopia.coraza-caddy.version</code> image labels.</p>
+        </section>
+
         <section id="status">
           <h3>Status pages</h3>
           <p>Off until you set a path. How the page is reached depends on the variant.</p>
@@ -847,7 +861,7 @@ const toc = [
                 <tr><td><code>php-fpm</code></td><td>nothing</td><td>php-fpm's request log, its own log and PHP errors</td></tr>
                 <tr><td><code>php-fpm-nginx</code></td><td>nginx's access log</td><td>nginx's error log, php-fpm's log and PHP errors</td></tr>
                 <tr><td><code>nginx</code></td><td>nginx's access log</td><td>nginx's error log</td></tr>
-                <tr><td><code>frankenphp</code></td><td>nothing</td><td>Caddy and FrankenPHP's JSON log, PHP errors included</td></tr>
+                <tr><td><code>frankenphp</code></td><td>nothing</td><td>Caddy and FrankenPHP's JSON log, PHP errors and ModSecurity matches included</td></tr>
               </tbody>
             </table>
           </div>

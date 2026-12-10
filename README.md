@@ -156,12 +156,19 @@ These settings apply to the `nginx` image (`ghcr.io/mintopia/nginx`) and to `php
 | `SERVER_NAME` | `:8080`. Setting a hostname turns on Caddy's automatic HTTPS |
 | `FRANKENPHP_CONFIG` | unset. Goes inside the `frankenphp` global block, for example `worker ./public/index.php` |
 | `FRANKENPHP_PHP_SERVER_CONFIG` | unset. Goes inside `php_server`; set by `LARAVEL_OCTANE` |
+| `MODSECURITY_RULE_ENGINE` | `Off`. `DetectionOnly` logs OWASP Core Rule Set matches, `On` also blocks with 403. See [ModSecurity](#modsecurity) |
 | `CADDY_GLOBAL_OPTIONS` | unset. Caddy global options |
 | `CADDY_EXTRA_CONFIG` | unset. Extra top-level Caddyfile config |
 | `CADDY_SERVER_EXTRA_DIRECTIVES` | unset. Extra directives in the site block |
 | `TRUSTED_PROXIES`, `CLIENT_IP_HEADER` | see [Client IP and proxies](#client-ip-and-proxies) |
 
 FrankenPHP also imports any `*.caddyfile` files in `/etc/frankenphp/Caddyfile.d/`.
+
+#### ModSecurity
+
+`frankenphp` runs [Coraza](https://coraza.io) with one pinned OWASP Core Rule Set v4 release, loaded from disk. `Off` renders no WAF config. Anything but `Off`, `DetectionOnly` or `On` stops the container at start-up. The WAF runs first, blocks with 403, and does not inspect response bodies. Matches appear in the container log with the client IP Caddy resolved from `TRUSTED_PROXIES`.
+
+Static config is in `/etc/modsecurity/` (`modsecurity.conf`, `crs-setup.conf`, `crs/`); the entrypoint renders `env.conf` and `main.conf` into `/tmp/modsecurity/`, so a read-only root needs a writable `/tmp`. The versions are in the `net.mintopia.coraza-caddy.version` and `net.mintopia.crs.version` labels.
 
 Keep the image's start command. Replacing `CMD` or `ENTRYPOINT`, including with `php artisan octane:frankenphp`, or setting `USER`, bypasses the entrypoint and this Caddyfile, so `TRUSTED_PROXIES`, `HTTPS` behind a proxy, `PUID` and `/docker-entrypoint.d/` hooks are all lost. Use [`LARAVEL_OCTANE`](#laravel) instead.
 

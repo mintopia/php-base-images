@@ -1,5 +1,6 @@
 {
 	skip_install_trust
+	order coraza_waf first
 
 	{$CADDY_SERVERS}
 
@@ -31,6 +32,8 @@
 		https on
 		default ""
 	}
+
+	{$CADDY_WAF}
 
 	{$CADDY_SERVER_EXTRA_DIRECTIVES}
 
