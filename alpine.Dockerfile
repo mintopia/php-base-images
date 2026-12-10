@@ -20,6 +20,16 @@ RUN --mount=type=secret,id=github_token,env=GITHUB_TOKEN \
         && tar -C /s6 -Jxpf "s6-overlay-$f.tar.xz" || exit 1; \
     done
 
+FROM --platform=$BUILDPLATFORM alpine:3 AS crs
+ARG CRS_VERSION
+ARG CRS_SHA256
+ADD --checksum=sha256:${CRS_SHA256} https://github.com/coreruleset/coreruleset/archive/refs/tags/v${CRS_VERSION}.tar.gz /tmp/crs.tar.gz
+WORKDIR /tmp/crs
+RUN tar -xzf /tmp/crs.tar.gz --strip-components 1 \
+    && mkdir -p /out/crs \
+    && mv crs-setup.conf.example /out/crs-setup.conf \
+    && mv rules plugins /out/crs/
+
 # hadolint ignore=DL3006
 FROM zts AS cli
 ARG PKG_STAMP
@@ -60,7 +70,8 @@ RUN --mount=type=bind,from=ext,source=/deps,target=/tmp/deps \
     && f=/usr/local/bin/frankenphp \
     && { setpriv --bounding-set=-all "$f" version >/dev/null 2>&1 || { cp "$f" "$f.new" && mv "$f.new" "$f"; }; } \
     && setpriv --bounding-set=-all "$f" version
-COPY --link rootfs/common/ rootfs/php/ rootfs/frankenphp/ /
+COPY --link rootfs/common/ rootfs/php/ rootfs/frankenphp/ rootfs/modsecurity/ /
+COPY --link --from=crs /out/ /etc/modsecurity/
 ENV APP_ROOT=/app \
     HOME=/tmp \
     PHP_MEMORY_LIMIT=256M \

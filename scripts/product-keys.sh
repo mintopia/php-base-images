@@ -37,7 +37,7 @@ for t in $(jq -r 'keys[] | ltrimstr("product-")' <<<"$targets"); do
 	case $t in
 		php) ;;
 		frankenphp)
-			key "$t" "$php" "$(arg "$t" FRANKENPHP_SRC_VERSION)" "$(arg "$t" FRANKENPHP_SRC_SHA256)" "$(arg "$t" GO_VERSION)" \
+			key "$t" "$php" "$(arg "$t" FRANKENPHP_SRC_VERSION)" "$(arg "$t" FRANKENPHP_SRC_SHA256)" "$(arg "$t" CORAZA_CADDY_VERSION)" "$(arg "$t" CORAZA_CADDY_SHA256)" "$(arg "$t" GO_VERSION)" \
 				"$(arg "$t" WATCHER_VERSION)" "$(files build/frankenphp-src.sh)" ;;
 		ext-grpc)
 			# outside the leg prefix, so product-plan.sh leaves it to the libgrpc job; lanes restore it to build ext-grpc

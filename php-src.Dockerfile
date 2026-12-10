@@ -159,7 +159,17 @@ ARG FRANKENPHP_SRC_VERSION
 ARG FRANKENPHP_SRC_SHA256
 ADD --checksum=sha256:${FRANKENPHP_SRC_SHA256} https://github.com/php/frankenphp/archive/refs/tags/v${FRANKENPHP_SRC_VERSION}.tar.gz /tmp/frankenphp.tar.gz
 WORKDIR /usr/src/frankenphp
+ARG CORAZA_CADDY_VERSION
+ARG CORAZA_CADDY_SHA256
+ADD --checksum=sha256:${CORAZA_CADDY_SHA256} https://github.com/corazawaf/coraza-caddy/archive/refs/tags/v${CORAZA_CADDY_VERSION}.tar.gz /tmp/coraza-caddy.tar.gz
+# the module cache is the only network access (GOPROXY=off later), so Coraza resolves here, from the checksummed tarball
+# hadolint ignore=DL3062
 RUN tar -xzf /tmp/frankenphp.tar.gz --strip-components 1 \
+    && mkdir coraza-caddy \
+    && tar -xzf /tmp/coraza-caddy.tar.gz -C coraza-caddy --strip-components 1 \
+    && printf 'package main\n\nimport _ "github.com/corazawaf/coraza-caddy/v2"\n' > caddy/frankenphp/coraza.go \
+    && go -C caddy mod edit -replace github.com/corazawaf/coraza-caddy/v2=../coraza-caddy \
+    && go -C caddy get github.com/corazawaf/coraza-caddy/v2@v${CORAZA_CADDY_VERSION} \
     && go -C caddy mod download
 
 FROM php-dev AS build-frankenphp

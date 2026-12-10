@@ -23,3 +23,4 @@ GOBIN=/usr/local/bin ../../go.sh install -buildvcs=false -ldflags "-w -s $ldflag
 	-X 'github.com/caddyserver/caddy/v2/modules/caddyhttp.ServerHeader=FrankenPHP Caddy'"
 frankenphp version
 frankenphp build-info
+frankenphp list-modules | grep -qx http.handlers.waf || { echo "http.handlers.waf (Coraza) missing from frankenphp" >&2; exit 1; }

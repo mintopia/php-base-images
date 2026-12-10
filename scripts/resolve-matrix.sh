@@ -49,12 +49,13 @@ packagist() {
 		| jq -r --arg p "$1" '.packages[$p][].version | ltrimstr("v") | select(test("^[0-9]+(\\.[0-9]+)*$"))' | sort -V | tail -1)"
 }
 
+# github_release <owner/repo> [version prefix]
 github_release() {
 	local auth=()
 	[ -z "${GITHUB_TOKEN:-}" ] || auth=(-H "Authorization: Bearer $GITHUB_TOKEN")
 	# highest stable version, not GitHub's "latest" flag, which follows publish order and so lands on maintenance backports
 	safe "$(curl -fsSL --retry 3 "${auth[@]}" "https://api.github.com/repos/$1/releases?per_page=100" |
-		jq -r '[.[] | select((.draft or .prerelease) | not) | .tag_name | ltrimstr("v") | select(test("^[0-9]+(\\.[0-9]+)+$"))] | max_by(split(".") | map(tonumber))')"
+		jq -r --arg prefix "${2:-}" '[.[] | select((.draft or .prerelease) | not) | .tag_name | ltrimstr("v") | select(test("^[0-9]+(\\.[0-9]+)+$") and startswith($prefix))] | max_by(split(".") | map(tonumber))')"
 }
 
 trivy=aquasec/trivy:0.76.1
@@ -114,8 +115,14 @@ s6=$(github_release just-containers/s6-overlay)
 pie=$(github_release php/pie)
 # latest stable grpc release, so security fixes arrive with the version (ADR 0030)
 grpc=$(github_release grpc/grpc)
-common=$(jq -n --arg redis "$redis" --arg apcu "$apcu" --arg mongodb "$mongodb" --arg otel "$otel" --arg protobuf "$protobuf" --arg s6 "$s6" --arg pie "$pie" --arg grpc "$grpc" --arg stamp "$(date -u +%F)" \
-	'{REDIS_VERSION: $redis, APCU_VERSION: $apcu, MONGODB_VERSION: $mongodb, OPENTELEMETRY_VERSION: $otel, PROTOBUF_VERSION: $protobuf, S6_OVERLAY_VERSION: $s6, PIE_VERSION: $pie, GRPC_VERSION: $grpc, PKG_STAMP: $stamp}')
+# one CRS major, so a CRS 5 with new rule semantics never lands unreviewed
+crs=$(github_release coreruleset/coreruleset 4.)
+coraza=$(github_release corazawaf/coraza-caddy)
+# pins the tarballs the build fetches to the ones seen here
+crs_sha=$(safe "$(curl -fsSL --retry 3 "https://github.com/coreruleset/coreruleset/archive/refs/tags/v$crs.tar.gz" | sha256sum | cut -d' ' -f1)")
+coraza_sha=$(safe "$(curl -fsSL --retry 3 "https://github.com/corazawaf/coraza-caddy/archive/refs/tags/v$coraza.tar.gz" | sha256sum | cut -d' ' -f1)")
+common=$(jq -n --arg crs "$crs" --arg crs_sha "$crs_sha" --arg coraza "$coraza" --arg coraza_sha "$coraza_sha" --arg redis "$redis" --arg apcu "$apcu" --arg mongodb "$mongodb" --arg otel "$otel" --arg protobuf "$protobuf" --arg s6 "$s6" --arg pie "$pie" --arg grpc "$grpc" --arg stamp "$(date -u +%F)" \
+	'{REDIS_VERSION: $redis, APCU_VERSION: $apcu, MONGODB_VERSION: $mongodb, OPENTELEMETRY_VERSION: $otel, PROTOBUF_VERSION: $protobuf, S6_OVERLAY_VERSION: $s6, PIE_VERSION: $pie, GRPC_VERSION: $grpc, CRS_VERSION: $crs, CRS_SHA256: $crs_sha, CORAZA_CADDY_VERSION: $coraza, CORAZA_CADDY_SHA256: $coraza_sha, PKG_STAMP: $stamp}')
 
 declare -A os_vars
 for os in alpine trixie; do
@@ -140,7 +147,7 @@ expected_labels() {
 		| {grpc: "GRPC_VERSION", redis: "REDIS_VERSION", apcu: "APCU_VERSION", mongodb: "MONGODB_VERSION", opentelemetry: "OPENTELEMETRY_VERSION", protobuf: "PROTOBUF_VERSION"} as $ev
 		| {"org.opencontainers.image.base.digest": $vars.NGINX_BASE_DIGEST}
 		+ (if $src then {"net.mintopia.php.source": "php-src", "net.mintopia.php.tag": $vars.PHP_TAG, "net.mintopia.pie.version": $vars.PIE_VERSION} else {} end)
-		+ (if $src and $v == "frankenphp" and $vars.FRANKENPHP_SRC_VERSION then {"net.mintopia.frankenphp.version": $vars.FRANKENPHP_SRC_VERSION} else {} end)
+		+ (if $src and $v == "frankenphp" and $vars.FRANKENPHP_SRC_VERSION then {"net.mintopia.frankenphp.version": $vars.FRANKENPHP_SRC_VERSION, "net.mintopia.coraza-caddy.version": $vars.CORAZA_CADDY_VERSION, "net.mintopia.crs.version": $vars.CRS_VERSION} else {} end)
 		+ (if $v == "nginx" then {} else [$exts[] | select($ev[.]) | {key: "net.mintopia.ext.\(.).version", value: $vars[$ev[.]]}] | from_entries end)
 		+ (if $v == "nginx" or $v == "php-fpm-nginx" then {"net.mintopia.nginx.version": $vars.NGINX_VERSION} else {} end)
 		+ (if $v == "php-fpm-nginx" then {"net.mintopia.s6.version": $vars.S6_OVERLAY_VERSION} else {} end)'

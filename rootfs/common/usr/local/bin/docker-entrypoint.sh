@@ -43,6 +43,9 @@ trusted_proxies_strict
 }"
 export CADDY_SERVERS
 
+# shellcheck source=/dev/null
+[ ! -f /etc/modsecurity/render.sh ] || . /etc/modsecurity/render.sh
+
 if [ -d /usr/local/etc/php-fpm.d ]; then
 	mkdir -p /run/php-fpm
 	{

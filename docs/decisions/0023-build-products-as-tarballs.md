@@ -9,12 +9,12 @@ Only a few steps in a Lane are slow: compiling PHP, building FrankenPHP (Go), bu
 ## Decision
 - Four build products exist for each PHP tag, OS and architecture (a leg): `php`, `frankenphp`, `ext-grpc` and `ext-<PIE extension>` for each PIE extension in the version's list.
   - `php`: the PHP install tree, its source tarball and runtime dependencies.
-  - `frankenphp`: the binary and libwatcher.
+  - `frankenphp`: the binary (with Coraza compiled in) and libwatcher.
   - `ext-grpc` and `ext-<name>`: each extension's `.so`, ini files and runtime dependencies.
 - Each is a `FROM scratch` stage in `php-src.Dockerfile` that holds only its files (ADR 0012).
 - `actions/cache` saves each product under an exact key from `scripts/product-keys.sh`. Every key starts with `<tag>-<os>-<arch>-<product>-`, so one lookup lists a leg's entries. The key hash covers:
   - `php`: the PHP tag, OS, arch, OS base digest, `php-src.Dockerfile`, `build/php-src.sh` and `build/docker-php/*`.
-  - `frankenphp`: the `php` key, the FrankenPHP version and tarball checksum, the Go and watcher versions, and `build/frankenphp-src.sh`.
+  - `frankenphp`: the `php` key, the FrankenPHP and coraza-caddy versions and tarball checksums, the Go and watcher versions, and `build/frankenphp-src.sh`.
   - `ext-grpc`: the `php` key, the grpc version, `EXTENSIONS`, `build/extensions.sh` and `build/grpc.sh`.
   - `ext-<name>`: the `php` key, the extension version, the PIE version, `EXTENSIONS` and `build/extensions.sh`.
 - Bake receives each restored product as a local-directory named context (`PRODUCTS`, `PRODUCTS_DIR`). A named context replaces the stage of the same name. A product that is not restored is built inline.

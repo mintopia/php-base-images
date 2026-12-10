@@ -6,7 +6,7 @@ target=$2
 sidecar=${3:-${image%-nginx}-php-fpm}
 root=$(cd "$(dirname "$0")/.." && pwd)
 id=smoke-$$
-work=$(mktemp -d)
+work=$(mktemp -d "${TMPDIR:-/tmp}/smoke.XXXXXX")
 
 cleanup() {
 	docker rm -f "$id" "$id-fpm" >/dev/null 2>&1 || true
@@ -104,6 +104,40 @@ status_code() {
 	curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$port$1"
 }
 
+# $@: docker run args shared by every case; each engine mode gets a fresh container
+modsecurity_cases() {
+	local mode code err
+	! docker run --rm -e MODSECURITY_RULE_ENGINE=bogus "$image" true 2>/dev/null || fail "invalid MODSECURITY_RULE_ENGINE accepted"
+	err=$(docker run --rm -e MODSECURITY_RULE_ENGINE=bogus "$image" true 2>&1) || true
+	[[ "$err" == *"MODSECURITY_RULE_ENGINE must be Off, DetectionOnly or On, got 'bogus'"* ]] || fail "invalid MODSECURITY_RULE_ENGINE error was '$err'"
+	for mode in Off DetectionOnly On; do
+		docker rm -f "$id" >/dev/null 2>&1 || true
+		start /app/public "$@" -e MODSECURITY_RULE_ENGINE="$mode" -e TRUSTED_PROXIES='127.0.0.1/32 ::1/128' "$image"
+		http_ok
+		[ "$(status_code '/?q=hello')" = 200 ] || fail "$mode: clean request not 200"
+		code=$(curl -s -o /dev/null -w '%{http_code}' -G --data-urlencode 'q=<script>alert(1)</script>' "http://127.0.0.1:$port/")
+		docker exec "$id" curl -s -o /dev/null -H 'X-Forwarded-For: 203.0.113.7' -G --data-urlencode 'q=<script>alert(1)</script>' http://127.0.0.1:8080/
+		case "$mode" in
+			Off)
+				[ "$code" = 200 ] || fail "Off: attack returned $code"
+				! docker exec "$id" test -e /tmp/modsecurity || fail "Off: WAF config rendered"
+				! grep -q 'Inbound Anomaly Score' <<<"$(docker logs "$id" 2>&1)" || fail "Off: WAF logged a match"
+				;;
+			DetectionOnly)
+				[ "$code" = 200 ] || fail "DetectionOnly: attack returned $code"
+				wait_log 'Inbound Anomaly Score'
+				wait_log '203.0.113.7'
+				;;
+			On)
+				[ "$code" = 403 ] || fail "On: attack returned $code"
+				wait_log 'WAF rule violation detected'
+				wait_log '203.0.113.7'
+				;;
+		esac
+	done
+	docker rm -f "$id" >/dev/null
+}
+
 case "$target" in
 	cli)
 		check_php
@@ -192,7 +226,7 @@ case "$target" in
 		[ "$fwd" = "203.0.113.7|on|203.0.113.7|https|evil.example|" ] || fail "trusted proxy headers seen as '$fwd'"
 		empty=$(curl -fsS "${spoof[@]}" "http://127.0.0.1:$port/empty.php")
 		[ -z "$empty" ] || fail "empty headers reached PHP: $empty"
-		docker rm -f "$id" >/dev/null
+		modsecurity_cases "${hardened[@]}" --tmpfs /data --tmpfs /config --tmpfs /tmp
 		octane=(-e LARAVEL_OCTANE=true -v "$work/laravel:/app:ro")
 		! docker run --rm "${octane[@]}" -e FRANKENPHP_CONFIG='worker /app/public/index.php' "$image" true 2>/dev/null || fail "LARAVEL_OCTANE accepted a second worker"
 		docker run -d --name "$id" -p 127.0.0.1::8080 --cpus 2 "${hardened[@]}" --tmpfs /data --tmpfs /config --tmpfs /tmp \
