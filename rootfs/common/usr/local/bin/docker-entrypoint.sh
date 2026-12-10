@@ -43,6 +43,15 @@ trusted_proxies_strict
 }"
 export CADDY_SERVERS
 
+# shellcheck source=/dev/null
+[ ! -f /etc/modsecurity/render.sh ] || . /etc/modsecurity/render.sh
+# Caddy sites take it with `import waf`
+CADDY_WAF=
+[ "${MODSECURITY_RULE_ENGINE:-Off}" = Off ] || CADDY_WAF="coraza_waf {
+directives \`Include ${MODSECURITY_RENDER_DIR}/main.conf\`
+}"
+export CADDY_WAF
+
 if [ -d /usr/local/etc/php-fpm.d ]; then
 	mkdir -p /run/php-fpm
 	{
@@ -82,14 +91,26 @@ if [ -d /etc/nginx/templates ]; then
 		[ -f /proc/net/if_inet6 ] || NGINX_RESOLVER="${NGINX_RESOLVER}ipv6=off "
 		NGINX_RESOLVER="resolver ${NGINX_RESOLVER}valid=10s;"
 	fi
-	export NGINX_STATUS_LOCATIONS NGINX_REAL_IP NGINX_TRUSTED_GEO NGINX_RESOLVER NGINX_USER_DIRECTIVE
+	case "${NGINX_ERROR_LOG_LEVEL:-}" in
+		'' | debug | info | notice | warn | error | crit | alert | emerg) ;;
+		*) echo "NGINX_ERROR_LOG_LEVEL must be one of debug, info, notice, warn, error, crit, alert or emerg, got '$NGINX_ERROR_LOG_LEVEL'" >&2; exit 1 ;;
+	esac
+	NGINX_MODSECURITY=
+	nginx_default_log_level=warn
+	# the connector logs rule matches at info and nginx can't scope a level to them, so the WAF raises the default
+	if [ "$MODSECURITY_RULE_ENGINE" != Off ]; then
+		NGINX_MODSECURITY="modsecurity on; modsecurity_rules_file ${MODSECURITY_RENDER_DIR}/main.conf;"
+		nginx_default_log_level=info
+	fi
+	NGINX_ERROR_LOG_LEVEL=${NGINX_ERROR_LOG_LEVEL:-$nginx_default_log_level}
+	export NGINX_ERROR_LOG_LEVEL NGINX_MODSECURITY NGINX_STATUS_LOCATIONS NGINX_REAL_IP NGINX_TRUSTED_GEO NGINX_RESOLVER NGINX_USER_DIRECTIVE
 	# rendered under /run so /etc can be read-only; config stays root-owned, only var/ (pid, temp) is writable by PUID
 	mkdir -p /run/nginx/var && chmod 1777 /run/nginx/var
 	find /etc/nginx/templates -name '*.template' | while read -r template; do
 		target="/run/nginx/${template#/etc/nginx/templates/}"
 		mkdir -p "$(dirname "$target")"
 		# shellcheck disable=SC2016
-		envsubst '${NGINX_LISTEN} ${APP_PUBLIC_PATH} ${NGINX_USER_DIRECTIVE} ${PHP_FPM_HOST} ${PHP_FPM_PORT} ${PHP_POST_MAX_SIZE} ${NGINX_STATUS_LOCATIONS} ${NGINX_REAL_IP} ${NGINX_TRUSTED_GEO} ${NGINX_RESOLVER}' \
+		envsubst '${NGINX_LISTEN} ${APP_PUBLIC_PATH} ${NGINX_USER_DIRECTIVE} ${PHP_FPM_HOST} ${PHP_FPM_PORT} ${PHP_POST_MAX_SIZE} ${NGINX_STATUS_LOCATIONS} ${NGINX_REAL_IP} ${NGINX_TRUSTED_GEO} ${NGINX_RESOLVER} ${NGINX_MODSECURITY} ${NGINX_ERROR_LOG_LEVEL}' \
 			< "$template" > "${target%.template}"
 	done
 fi

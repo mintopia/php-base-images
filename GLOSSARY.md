@@ -63,3 +63,7 @@ A run with `--all` that rebuilds every Lane regardless of upstream changes: a pu
 
 **Trusted proxy**:
 A proxy or load balancer whose address is in `TRUSTED_PROXIES`. Only requests connecting from one have their forwarded headers believed; see ADR 0008.
+
+**ModSecurity**:
+The optional web application firewall in the `frankenphp`, `nginx` and `php-fpm-nginx` Variants. It runs the OWASP Core Rule Set, is switched by `MODSECURITY_RULE_ENGINE` (`Off`, `DetectionOnly` or `On`) and is off by default; see ADR 0037.
+_Avoid_: WAF on its own, Coraza

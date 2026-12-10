@@ -8,6 +8,7 @@ The nginx image and the combined php-fpm-nginx image need a current nginx that d
 
 ## Decision
 - Both OSes install nginx from the nginx.org repository, pinned to `NGINX_VERSION`. Alpine uses the apk repository and trixie uses the apt repository. Each repository's signing key is pinned by checksum.
+- The one thing not from a package is the ModSecurity connector (ADR 0037, 0038): a dynamic module compiled against nginx.org's source tarball for `NGINX_VERSION`, pinned by `NGINX_SRC_SHA256`.
 - `scripts/resolve-matrix.sh` reads the latest nginx.org version for each OS and sets `NGINX_VERSION`. The label `net.mintopia.nginx.version` records it.
 - The Alpine minor (`ALPINE_VERSION`) is the older of `alpine:3` and the newest minor nginx.org publishes for, so a new Alpine release waits for nginx.org.
 - The `nginx` image listens on 8080 and proxies to `PHP_FPM_HOST` (default `php-fpm`) on `PHP_FPM_PORT` (default 9000). Its config comes from `rootfs/nginx`.

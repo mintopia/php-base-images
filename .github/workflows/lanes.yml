@@ -114,7 +114,12 @@ jobs:
           export PRODUCTS
           jq -n '{target: ($ARGS.positional | map({key: "product-\(.)", value: {output: ["type=local,dest=products/\(.)"]}}) | from_entries)}' \
             --args "${build[@]}" > outputs.json
-          docker buildx bake -f docker-bake.hcl -f versions.json -f outputs.json "${build[@]/#/product-}"
+          # GitHub archive downloads occasionally return the wrong bytes; ADD --checksum rejects them, so retry
+          for i in 1 2 3; do
+            docker buildx bake -f docker-bake.hcl -f versions.json -f outputs.json "${build[@]/#/product-}" && break
+            [ "$i" = 3 ] && exit 1
+            sleep $((i * 30))
+          done
           du -sh "${build[@]/#/products/}"
       - uses: actions/cache/save@v5
         if: contains(format(' {0} ', steps.plan.outputs.build), ' php ')
@@ -242,6 +247,12 @@ jobs:
         with:
           path: products/ext-protobuf
           key: ${{ steps.keys.outputs.ext-protobuf }}
+      # built by build.yml's modsecurity-nginx job (ADR 0038); missing, it is built inline
+      - uses: actions/cache/restore@v5
+        if: contains(env.TARGETS, 'nginx') && steps.keys.outputs.modsecurity-nginx != ''
+        with:
+          path: products/modsecurity-nginx
+          key: ${{ steps.keys.outputs.modsecurity-nginx }}
       - name: Restored products
         run: echo "PRODUCTS=$(find products -mindepth 1 -maxdepth 1 -printf '%f ' 2>/dev/null || true)" | tee -a "$GITHUB_ENV"
       # loaded without attestations: the docker exporter can't load an index
@@ -253,7 +264,12 @@ jobs:
           jq -n --arg prefix "php:$PHP_VERSION-$OS-" \
             '{target: ($ARGS.positional | map({key: ., value: {tags: [], output: ["type=docker,name=\($prefix)\(.)"]}}) | from_entries)}' \
             --args "${targets[@]}" > outputs.json
-          docker buildx bake -f docker-bake.hcl -f versions.json -f outputs.json "${targets[@]}"
+          # GitHub archive downloads occasionally return the wrong bytes; ADD --checksum rejects them, so retry
+          for i in 1 2 3; do
+            docker buildx bake -f docker-bake.hcl -f versions.json -f outputs.json "${targets[@]}" && break
+            [ "$i" = 3 ] && exit 1
+            sleep $((i * 30))
+          done
       - name: Smoke test
         run: |
           for t in $TARGETS; do

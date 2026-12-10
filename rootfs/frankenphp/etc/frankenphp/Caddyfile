@@ -1,5 +1,6 @@
 {
 	skip_install_trust
+	order coraza_waf first
 
 	{$CADDY_SERVERS}
 
@@ -8,6 +9,11 @@
 	frankenphp {
 		{$FRANKENPHP_CONFIG}
 	}
+}
+
+# the WAF for any site; empty while MODSECURITY_RULE_ENGINE is Off
+(waf) {
+	{$CADDY_WAF}
 }
 
 {$CADDY_EXTRA_CONFIG}
@@ -31,6 +37,8 @@
 		https on
 		default ""
 	}
+
+	import waf
 
 	{$CADDY_SERVER_EXTRA_DIRECTIVES}
 

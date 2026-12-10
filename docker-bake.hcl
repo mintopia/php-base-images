@@ -17,10 +17,20 @@ variable "ALPINE_VERSION" { default = "3" }
 variable "PKG_STAMP" { default = "" }
 variable "FRANKENPHP_SRC_VERSION" { default = "1.13.5" }
 variable "FRANKENPHP_SRC_SHA256" { default = "c853ae46bfa87a355a8dd3f18e25fb7e986a9fbff4b0ae70139b7fe6662f4a83" }
+variable "CORAZA_CADDY_VERSION" { default = "2.6.2" }
+variable "CORAZA_CADDY_SHA256" { default = "ce9040123573fcb21e5d5c64f4f4316187250efff6cda68f0b4b61143152b57c" }
+variable "CRS_VERSION" { default = "4.31.0" }
+variable "CRS_SHA256" { default = "ee97340420db67e0c090240dd1ece46a1e0636e959c0d4747491c971538da886" }
+variable "MODSECURITY_NGINX_VERSION" { default = "1.0.4" }
+variable "MODSECURITY_NGINX_SHA256" { default = "6bdc7570911be884c1e43aaf85046137f9fde0cfa0dd4a55b853c81c45a13313" }
+# Alpine only; Debian uses the distro package
+variable "LIBMODSECURITY_VERSION" { default = "3.0.17" }
+variable "LIBMODSECURITY_SHA256" { default = "f283b33d5c21130fd3a15c84a93a1abe12bd1949edaf44288b12af571b671a50" }
 variable "GO_VERSION" { default = "1.27" }
 variable "WATCHER_VERSION" { default = "0.14.5" }
 variable "WATCHER_SHA256" { default = "190bbe5e19923083db2beb3aa68f4e99a563c8f685d8037b0536780b0116c4d3" }
 variable "NGINX_VERSION" { default = "1.30.6" }
+variable "NGINX_SRC_SHA256" { default = "3cf46f5ed7504d460125866b7bea99fb357f31d887e2e63b35503310e9b8b6c8" }
 variable "S6_OVERLAY_VERSION" { default = "3.2.3.2" }
 variable "PIE_VERSION" { default = "1.5.3" }
 variable "GRPC_VERSION" { default = "1.85.0" }
@@ -91,6 +101,20 @@ function "os_base" {
   result = { alpine = "docker.io/library/alpine:${ALPINE_VERSION}", trixie = "docker.io/library/debian:trixie-slim" }[OS]
 }
 
+# the restored modsecurity-nginx product, else one built from php-src.Dockerfile
+function "modsecurity_nginx_contexts" {
+  params = []
+  result = merge({ modsecurity-nginx = "target:product-modsecurity-nginx" }, products(["modsecurity-nginx"]))
+}
+
+function "modsecurity_labels" {
+  params = []
+  result = merge({
+    "net.mintopia.modsecurity-nginx.version" = MODSECURITY_NGINX_VERSION
+    "net.mintopia.crs.version"               = CRS_VERSION
+  }, OS == "alpine" ? { "net.mintopia.libmodsecurity.version" = LIBMODSECURITY_VERSION } : {})
+}
+
 function "php_labels" {
   params = []
   result = merge(base_labels(os_base(), NGINX_BASE_DIGEST), {
@@ -137,8 +161,12 @@ target "frankenphp" {
   inherits = ["_common"]
   target   = "frankenphp"
   tags     = [tag("frankenphp")]
-  labels   = merge(php_labels(), { "net.mintopia.frankenphp.version" = FRANKENPHP_SRC_VERSION })
-  contexts = { zts-frankenphp = "target:src-frankenphp", ext = "target:src-ext" }
+  labels = merge(php_labels(), {
+    "net.mintopia.frankenphp.version"   = FRANKENPHP_SRC_VERSION
+    "net.mintopia.coraza-caddy.version" = CORAZA_CADDY_VERSION
+    "net.mintopia.crs.version"          = CRS_VERSION
+  })
+  contexts = { zts-frankenphp = "target:src-frankenphp", ext = "target:src-ext", crs = "target:src-crs" }
 }
 
 target "php-fpm" {
@@ -153,8 +181,8 @@ target "php-fpm-nginx" {
   inherits = ["_common"]
   target   = "php-fpm-nginx"
   tags     = [tag("php-fpm-nginx")]
-  contexts = { fpm = "target:src-fpm", ext = "target:src-ext" }
-  labels = merge(php_labels(), {
+  contexts = merge({ fpm = "target:src-fpm", ext = "target:src-ext", crs = "target:src-crs" }, modsecurity_nginx_contexts())
+  labels = merge(php_labels(), modsecurity_labels(), {
     "net.mintopia.nginx.version" = NGINX_VERSION
     "net.mintopia.s6.version"    = S6_OVERLAY_VERSION
   })
@@ -166,7 +194,8 @@ target "nginx" {
   target     = "nginx"
   tags       = [tag("nginx")]
   args       = { NGINX_VERSION = NGINX_VERSION, ALPINE_VERSION = ALPINE_VERSION }
-  labels = merge(oci_labels(NGINX_VERSION), base_labels(os_base(), NGINX_BASE_DIGEST), {
+  contexts   = merge({ crs = "target:src-crs" }, modsecurity_nginx_contexts())
+  labels = merge(oci_labels(NGINX_VERSION), base_labels(os_base(), NGINX_BASE_DIGEST), modsecurity_labels(), {
     "net.mintopia.nginx.version" = NGINX_VERSION
   })
 }
@@ -183,6 +212,8 @@ target "_src" {
     PIE_VERSION            = PIE_VERSION
     FRANKENPHP_SRC_VERSION = FRANKENPHP_SRC_VERSION
     FRANKENPHP_SRC_SHA256  = FRANKENPHP_SRC_SHA256
+    CORAZA_CADDY_VERSION   = CORAZA_CADDY_VERSION
+    CORAZA_CADDY_SHA256    = CORAZA_CADDY_SHA256
     GO_VERSION             = GO_VERSION
     WATCHER_VERSION        = WATCHER_VERSION
     WATCHER_SHA256         = WATCHER_SHA256
@@ -243,4 +274,24 @@ target "product-ext" {
 target "product-libgrpc" {
   inherits = ["_src"]
   target   = "libgrpc"
+}
+
+# like libgrpc, shared by every PHP version of an OS and arch, so built by its own job (ADR 0038)
+target "product-modsecurity-nginx" {
+  inherits = ["_src"]
+  target   = "modsecurity-nginx"
+  args = {
+    NGINX_VERSION             = NGINX_VERSION
+    NGINX_SRC_SHA256          = NGINX_SRC_SHA256
+    MODSECURITY_NGINX_VERSION = MODSECURITY_NGINX_VERSION
+    MODSECURITY_NGINX_SHA256  = MODSECURITY_NGINX_SHA256
+    LIBMODSECURITY_VERSION    = LIBMODSECURITY_VERSION
+    LIBMODSECURITY_SHA256     = LIBMODSECURITY_SHA256
+  }
+}
+
+target "src-crs" {
+  inherits = ["_src"]
+  target   = "crs"
+  args     = { CRS_VERSION = CRS_VERSION, CRS_SHA256 = CRS_SHA256 }
 }

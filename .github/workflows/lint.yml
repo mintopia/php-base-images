@@ -39,3 +39,5 @@ jobs:
       - uses: actions/checkout@v7
       - run: scripts/tags_test.sh
       - run: scripts/product-plan_test.sh
+      - run: scripts/pin_test.sh
+      - run: scripts/labels_test.sh

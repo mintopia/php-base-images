@@ -163,6 +163,10 @@ These settings apply to the `nginx` image (`ghcr.io/mintopia/nginx`) and to `php
 
 FrankenPHP also imports any `*.caddyfile` files in `/etc/frankenphp/Caddyfile.d/`.
 
+#### ModSecurity
+
+`frankenphp`, `nginx` and `php-fpm-nginx` carry an OWASP Core Rule Set firewall that is off until you set `MODSECURITY_RULE_ENGINE`. Settings, tuning and logs are in the [usage guide](https://php.mintopia.net/usage/#modsecurity).
+
 Keep the image's start command. Replacing `CMD` or `ENTRYPOINT`, including with `php artisan octane:frankenphp`, or setting `USER`, bypasses the entrypoint and this Caddyfile, so `TRUSTED_PROXIES`, `HTTPS` behind a proxy, `PUID` and `/docker-entrypoint.d/` hooks are all lost. Use [`LARAVEL_OCTANE`](#laravel) instead.
 
 #### Laravel
