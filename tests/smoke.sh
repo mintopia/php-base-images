@@ -104,12 +104,32 @@ status_code() {
 	curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$port$1"
 }
 
-# per-target: where the app is mounted, and the log line that shows the engine blocked a request
+# per-target: where the app is mounted, the log line that shows the engine blocked a request, and the logger of the WAF's own lines
 ms_public=/app/public
 ms_blocked='WAF rule violation detected'
-# nginx has no curl inside, so there the proxy header comes from the host and every client is trusted
-ms_trusted='127.0.0.1/32 ::1/128'
-ms_host_xff=false
+ms_waf_log='http.handlers.waf'
+# nginx has no curl inside, so its requests come from the host
+ms_host=false
+ms_xss='<script>alert(1)</script>'
+
+# an attack request claiming client 203.0.113.7 through X-Forwarded-For
+ms_attack() {
+	local args=(-s -o /dev/null -H 'X-Forwarded-For: 203.0.113.7' -G --data-urlencode "q=$ms_xss")
+	if $ms_host; then
+		curl "${args[@]}" "http://127.0.0.1:$port/"
+	else
+		docker exec "$id" curl "${args[@]}" http://127.0.0.1:8080/
+	fi
+}
+
+# whether the running server's own config has the WAF in it
+ms_configured() {
+	if docker exec "$id" test -d /etc/nginx/templates; then
+		grep -q 'modsecurity on;' <<<"$(docker exec -u 1000 "$id" nginx -e stderr -T 2>&1)"
+	else
+		grep -q '"handler":"waf"' <<<"$(docker exec "$id" curl -s http://localhost:2019/config/)"
+	fi
+}
 
 # $@: docker run args shared by every case; each engine mode gets a fresh container
 modsecurity_cases() {
@@ -119,18 +139,14 @@ modsecurity_cases() {
 	[[ "$err" == *"MODSECURITY_RULE_ENGINE must be Off, DetectionOnly or On, got 'bogus'"* ]] || fail "invalid MODSECURITY_RULE_ENGINE error was '$err'"
 	for mode in Off DetectionOnly On; do
 		docker rm -f "$id" >/dev/null 2>&1 || true
-		start "$ms_public" "$@" -e MODSECURITY_RULE_ENGINE="$mode" -e TRUSTED_PROXIES="$ms_trusted" "$image"
+		start "$ms_public" "$@" -e MODSECURITY_RULE_ENGINE="$mode" "$image"
 		http_ok
 		[ "$(status_code '/?q=hello')" = 200 ] || fail "$mode: clean request not 200"
-		code=$(curl -s -o /dev/null -w '%{http_code}' -G --data-urlencode 'q=<script>alert(1)</script>' "http://127.0.0.1:$port/")
-		if $ms_host_xff; then
-			curl -s -o /dev/null -H 'X-Forwarded-For: 203.0.113.7' -G --data-urlencode 'q=<script>alert(1)</script>' "http://127.0.0.1:$port/"
-		else
-			docker exec "$id" curl -s -o /dev/null -H 'X-Forwarded-For: 203.0.113.7' -G --data-urlencode 'q=<script>alert(1)</script>' http://127.0.0.1:8080/
-		fi
+		code=$(curl -s -o /dev/null -w '%{http_code}' -G --data-urlencode "q=$ms_xss" "http://127.0.0.1:$port/")
 		case "$mode" in
 			Off)
 				[ "$code" = 200 ] || fail "Off: attack returned $code"
+				! ms_configured || fail "Off: the server config has the WAF in it"
 				! docker exec "$id" test -e /tmp/modsecurity || fail "Off: WAF config rendered"
 				! grep -q 'Inbound Anomaly Score' <<<"$(docker logs "$id" 2>&1)" || fail "Off: WAF logged a match"
 				if docker exec "$id" test -d /etc/nginx/templates; then
@@ -139,24 +155,54 @@ modsecurity_cases() {
 				fi
 				;;
 			DetectionOnly)
+				ms_configured || fail "DetectionOnly: the server config has no WAF"
 				[ "$code" = 200 ] || fail "DetectionOnly: attack returned $code"
 				wait_log 'Inbound Anomaly Score'
-				wait_log '203.0.113.7'
 				;;
 			On)
+				ms_configured || fail "On: the server config has no WAF"
 				[ "$code" = 403 ] || fail "On: attack returned $code"
 				wait_log "$ms_blocked"
-				wait_log '203.0.113.7'
 				;;
 		esac
 	done
 	docker rm -f "$id" >/dev/null
 }
 
+# $@: docker run args shared by every case. Behind a trusted proxy the WAF sees the forwarded client; from anyone else, the peer.
+modsecurity_client_ip_cases() {
+	local peer proxies who lines
+	proxies='127.0.0.1/32 ::1/128'
+	if $ms_host; then
+		# the peer is whatever address the host's requests arrive from
+		docker rm -f "$id" >/dev/null 2>&1 || true
+		start "$ms_public" "$@" -e TRUSTED_PROXIES='0.0.0.0/0 ::/0' "$image"
+		http_ok
+		peer=$(awk '/"GET \/ /{ print $1; exit }' <<<"$(docker logs "$id" 2>&1)")
+		[ -n "$peer" ] || fail "no peer address in the access log"
+		proxies="$peer/32"
+		[[ "$peer" != *:* ]] || proxies="$peer/128"
+	fi
+	for who in trusted untrusted; do
+		docker rm -f "$id" >/dev/null 2>&1 || true
+		[ "$who" = trusted ] || proxies='192.0.2.1/32'
+		start "$ms_public" "$@" -e MODSECURITY_RULE_ENGINE=On -e TRUSTED_PROXIES="$proxies" "$image"
+		http_ok
+		ms_attack
+		wait_log "$ms_blocked"
+		lines=$(grep "$ms_waf_log" <<<"$(docker logs "$id" 2>&1)")
+		if [ "$who" = trusted ]; then
+			grep -q '203.0.113.7' <<<"$lines" || fail "trusted proxy: the WAF did not log the forwarded client"
+		else
+			! grep -q '203.0.113.7' <<<"$lines" || fail "untrusted peer: the WAF logged the spoofed client"
+		fi
+	done
+	docker rm -f "$id" >/dev/null
+}
+
 # $@: docker run args shared by every case
 modsecurity_tuning_cases() {
-	local var bad err mode xss sqli traversal
-	xss='<script>alert(1)</script>'
+	local var bad err mode sqli traversal
 	sqli="1' OR '1'='1"
 	traversal='../../../etc/passwd'
 	for bad in MODSECURITY_PARANOIA_LEVEL=0 MODSECURITY_PARANOIA_LEVEL=5 MODSECURITY_PARANOIA_LEVEL=abc \
@@ -169,19 +215,19 @@ modsecurity_tuning_cases() {
 	docker rm -f "$id" >/dev/null 2>&1 || true
 	start "$ms_public" "$@" -e MODSECURITY_RULE_ENGINE=On -e MODSECURITY_INBOUND_ANOMALY_THRESHOLD=100 "$image"
 	http_ok
-	[ "$(curl -s -o /dev/null -w '%{http_code}' -G --data-urlencode "q=$xss" "http://127.0.0.1:$port/")" = 200 ] || fail "raised inbound threshold still blocked"
+	[ "$(curl -s -o /dev/null -w '%{http_code}' -G --data-urlencode "q=$ms_xss" "http://127.0.0.1:$port/")" = 200 ] || fail "raised inbound threshold still blocked"
 	docker rm -f "$id" >/dev/null
 	for mode in Off On; do
 		start "$ms_public" "$@" -e MODSECURITY_RULE_ENGINE=DetectionOnly -e MODSECURITY_AUDIT_LOG=$mode "$image"
 		http_ok
-		curl -s -o /dev/null -G --data-urlencode "q=$xss" "http://127.0.0.1:$port/"
+		curl -s -o /dev/null -G --data-urlencode "q=$ms_xss" "http://127.0.0.1:$port/"
 		if [ "$mode" = On ]; then
 			wait_log '"transaction"'
 			docker logs "$id" 2>/dev/null | grep '"transaction"' | head -1 | jq -e '.transaction.request.uri' >/dev/null || fail "audit entry on stdout is not JSON"
 		else
 			sleep 2
 			wait_log 'Inbound Anomaly Score'
-			! docker logs "$id" 2>/dev/null | grep -q '"transaction"' || fail "audit log Off wrote an entry"
+			! grep -q '"transaction"' <<<"$(docker logs "$id" 2>&1)" || fail "audit log Off wrote an entry"
 		fi
 		docker rm -f "$id" >/dev/null
 	done
@@ -190,9 +236,60 @@ modsecurity_tuning_cases() {
 	printf '%s\n' 'SecRuleRemoveByTag attack-sqli' > "$work/modsec.d/RESPONSE-999-EXCLUSION-RULES-AFTER-CRS.conf"
 	start "$ms_public" "$@" -v "$work/modsec.d:/etc/modsecurity.d:ro" -e MODSECURITY_RULE_ENGINE=On "$image"
 	http_ok
-	[ "$(curl -s -o /dev/null -w '%{http_code}' -G --data-urlencode "q=$xss" "http://127.0.0.1:$port/")" = 200 ] || fail "before-CRS exclusion did not stop the XSS block"
+	[ "$(curl -s -o /dev/null -w '%{http_code}' -G --data-urlencode "q=$ms_xss" "http://127.0.0.1:$port/")" = 200 ] || fail "before-CRS exclusion did not stop the XSS block"
 	[ "$(curl -s -o /dev/null -w '%{http_code}' -G --data-urlencode "q=$sqli" "http://127.0.0.1:$port/")" = 200 ] || fail "after-CRS exclusion did not stop the SQLi block"
 	[ "$(curl -s -o /dev/null -w '%{http_code}' -G --data-urlencode "q=$traversal" "http://127.0.0.1:$port/")" = 403 ] || fail "exclusions disabled the rest of the CRS"
+	docker rm -f "$id" >/dev/null
+}
+
+# $@: docker run args shared by every case. The body limit follows PHP_POST_MAX_SIZE, so a legitimate upload is not refused.
+modsecurity_body_cases() {
+	local size limit code
+	for limit in 32M 1M; do
+		docker rm -f "$id" >/dev/null 2>&1 || true
+		start "$ms_public" "$@" -e MODSECURITY_RULE_ENGINE=On -e PHP_POST_MAX_SIZE=$limit "$image"
+		http_ok
+		for size in 14000000 2000000; do
+			head -c "$size" /dev/zero | tr '\0' a > "$work/body"
+			code=$(curl -s -o /dev/null -w '%{http_code}' -H 'Expect:' -F "f=@$work/body" "http://127.0.0.1:$port/")
+			case "$limit/$size" in
+				32M/*) [ "$code" = 200 ] || fail "PHP_POST_MAX_SIZE=32M: $size byte body returned $code" ;;
+				1M/2000000) [ "$code" != 200 ] || fail "PHP_POST_MAX_SIZE=1M: $size byte body was not refused" ;;
+				*) ;;
+			esac
+		done
+	done
+	docker rm -f "$id" >/dev/null
+}
+
+# nginx only: ModSecurity matches are logged at info, so the engine raises the error log level unless told otherwise
+modsecurity_log_level_cases() {
+	local err
+	err=$(docker run --rm -e NGINX_ERROR_LOG_LEVEL=loud "$image" true 2>&1) && fail "invalid NGINX_ERROR_LOG_LEVEL accepted"
+	[[ "$err" == *"NGINX_ERROR_LOG_LEVEL must be one of "*", got 'loud'"* ]] || fail "NGINX_ERROR_LOG_LEVEL error was '$err'"
+	docker rm -f "$id" >/dev/null 2>&1 || true
+	start "$ms_public" "$@" -e MODSECURITY_RULE_ENGINE=DetectionOnly -e NGINX_ERROR_LOG_LEVEL=warn -e MODSECURITY_AUDIT_LOG=On "$image"
+	http_ok
+	curl -s -o /dev/null -G --data-urlencode "q=$ms_xss" "http://127.0.0.1:$port/"
+	wait_log '"transaction"'
+	! grep -q 'ModSecurity: ' <<<"$(docker logs "$id" 2>&1)" || fail "NGINX_ERROR_LOG_LEVEL=warn still logged ModSecurity matches"
+	docker rm -f "$id" >/dev/null
+}
+
+# frankenphp only: sites added through Caddyfile.d take the WAF with `import waf`
+modsecurity_snippet_cases() {
+	local mode
+	mkdir -p "$work/caddy.d"
+	printf ':8081 {\n\timport waf\n\trespond "extra"\n}\n' > "$work/caddy.d/extra.caddyfile"
+	for mode in Off On; do
+		docker rm -f "$id" >/dev/null 2>&1 || true
+		start "$ms_public" "$@" -v "$work/caddy.d:/etc/frankenphp/Caddyfile.d:ro" -e MODSECURITY_RULE_ENGINE=$mode "$image"
+		http_ok
+		[ "$(docker exec "$id" curl -s http://127.0.0.1:8081/)" = extra ] || fail "$mode: extra site did not serve"
+		if [ "$mode" = On ]; then
+			[ "$(docker exec "$id" curl -s -o /dev/null -w '%{http_code}' -G --data-urlencode "q=$ms_xss" http://127.0.0.1:8081/)" = 403 ] || fail "extra site was not protected by import waf"
+		fi
+	done
 	docker rm -f "$id" >/dev/null
 }
 
@@ -249,10 +346,13 @@ case "$target" in
 		check_php
 		start /srv/public -e APP_ROOT=/srv "${hardened[@]}" --tmpfs /run:exec --tmpfs /tmp -e PHP_FPM_STATUS_PATH=/status -e NGINX_STATUS_PATH=/nginx_status "$image"
 		http_ok
-		ms_public=/srv/public ms_blocked='Access denied with code 403'
+		ms_public=/srv/public ms_blocked='Access denied with code 403' ms_waf_log=ModSecurity
 		docker rm -f "$id" >/dev/null
 		modsecurity_cases -e APP_ROOT=/srv "${hardened[@]}" --tmpfs /run:exec --tmpfs /tmp
 		modsecurity_tuning_cases -e APP_ROOT=/srv "${hardened[@]}" --tmpfs /run:exec --tmpfs /tmp
+		modsecurity_client_ip_cases -e APP_ROOT=/srv "${hardened[@]}" --tmpfs /run:exec --tmpfs /tmp
+		modsecurity_body_cases -e APP_ROOT=/srv "${hardened[@]}" --tmpfs /run:exec --tmpfs /tmp
+		modsecurity_log_level_cases -e APP_ROOT=/srv "${hardened[@]}" --tmpfs /run:exec --tmpfs /tmp
 		start /srv/public -e APP_ROOT=/srv "${hardened[@]}" --tmpfs /run:exec --tmpfs /tmp -e PHP_FPM_STATUS_PATH=/status -e NGINX_STATUS_PATH=/nginx_status "$image"
 		http_ok
 		! grep -qi '^x-powered-by' <<<"$(curl -sI "http://127.0.0.1:$port/")" || fail "X-Powered-By sent"
@@ -292,6 +392,9 @@ case "$target" in
 		[ -z "$empty" ] || fail "empty headers reached PHP: $empty"
 		modsecurity_cases "${hardened[@]}" --tmpfs /data --tmpfs /config --tmpfs /tmp
 		modsecurity_tuning_cases "${hardened[@]}" --tmpfs /data --tmpfs /config --tmpfs /tmp
+		modsecurity_client_ip_cases "${hardened[@]}" --tmpfs /data --tmpfs /config --tmpfs /tmp
+		modsecurity_body_cases "${hardened[@]}" --tmpfs /data --tmpfs /config --tmpfs /tmp
+		modsecurity_snippet_cases "${hardened[@]}" --tmpfs /data --tmpfs /config --tmpfs /tmp
 		octane=(-e LARAVEL_OCTANE=true -v "$work/laravel:/app:ro")
 		! docker run --rm "${octane[@]}" -e FRANKENPHP_CONFIG='worker /app/public/index.php' "$image" true 2>/dev/null || fail "LARAVEL_OCTANE accepted a second worker"
 		docker run -d --name "$id" -p 127.0.0.1::8080 --cpus 2 "${hardened[@]}" --tmpfs /data --tmpfs /config --tmpfs /tmp \
@@ -319,10 +422,13 @@ case "$target" in
 		[ "$fwd" = "203.0.113.7|on|203.0.113.7|https||" ] || fail "trusted proxy headers seen as '$fwd'"
 		empty=$(curl -fsS "http://127.0.0.1:$port/empty.php")
 		[ -z "$empty" ] || fail "empty headers reached PHP: $empty"
-		ms_blocked='Access denied with code 403' ms_trusted='0.0.0.0/0 ::/0' ms_host_xff=true
+		ms_blocked='Access denied with code 403' ms_waf_log=ModSecurity ms_host=true
 		docker rm -f "$id" >/dev/null
 		modsecurity_cases "${hardened[@]}" --tmpfs /run --tmpfs /tmp
 		modsecurity_tuning_cases "${hardened[@]}" --tmpfs /run --tmpfs /tmp
+		modsecurity_client_ip_cases "${hardened[@]}" --tmpfs /run --tmpfs /tmp
+		modsecurity_body_cases "${hardened[@]}" --tmpfs /run --tmpfs /tmp
+		modsecurity_log_level_cases "${hardened[@]}" --tmpfs /run --tmpfs /tmp
 		;;
 	*)
 		fail "unknown target"

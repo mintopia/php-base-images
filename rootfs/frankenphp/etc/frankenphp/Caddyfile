@@ -11,6 +11,11 @@
 	}
 }
 
+# the WAF for any site; empty while MODSECURITY_RULE_ENGINE is Off
+(waf) {
+	{$CADDY_WAF}
+}
+
 {$CADDY_EXTRA_CONFIG}
 
 {$SERVER_NAME::8080} {
@@ -33,7 +38,7 @@
 		default ""
 	}
 
-	{$CADDY_WAF}
+	import waf
 
 	{$CADDY_SERVER_EXTRA_DIRECTIVES}
 
