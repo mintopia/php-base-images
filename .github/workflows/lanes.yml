@@ -305,11 +305,12 @@ jobs:
       - name: Record digests
         if: env.PUBLISH == 'true'
         run: |
+          . build/retry.sh
           for t in $TARGETS; do
             image=ghcr.io/mintopia/php
             [ "$t" != nginx ] || image=ghcr.io/mintopia/nginx
             d=$(jq -re --arg t "$t" '.[$t]["containerimage.digest"]' meta.json)
-            docker buildx imagetools inspect "$image@$d" > /dev/null
+            retry docker buildx imagetools inspect "$image@$d" > /dev/null
             echo "$d" > "digests/$t"
           done
       - uses: actions/upload-artifact@v7
@@ -360,6 +361,8 @@ jobs:
           PATCH: ${{ matrix.patch }}
           GH_TOKEN: ${{ github.token }}
         run: |
+          set -o pipefail
+          . build/retry.sh
           image=ghcr.io/mintopia/php
           [ "$VARIANT" != nginx ] || image=ghcr.io/mintopia/nginx
           refs=()
@@ -385,17 +388,18 @@ jobs:
             [ "$i" = 3 ] && exit 1
             sleep $((i * 30))
           done
-          digest=$(docker buildx imagetools inspect "${tags[1]}" --format '{{json .Manifest}}' | jq -r .digest)
+          # GHCR can briefly 404 a manifest it has just accepted
+          digest=$(retry docker buildx imagetools inspect "${tags[1]}" --format '{{json .Manifest}}' | jq -re .digest)
           cosign sign --yes "$image@$digest"
           package=$(gh api "/users/$GITHUB_REPOSITORY_OWNER/packages/container/${image##*/}/versions?per_page=100" \
             -q ".[] | select(.name == \"$digest\") | .id" || true)
-          platforms=$(docker buildx imagetools inspect "$image@$digest" --raw \
+          platforms=$(retry docker buildx imagetools inspect "$image@$digest" --raw \
             | jq -c '[.manifests[] | select(.platform.os == "linux") | {key: .platform.architecture, value: .digest}] | from_entries')
-          modules=$(cat "digests/digests-$VERSION-$OS-amd64/modules-$VARIANT" 2>/dev/null \
+          modules=$({ cat "digests/digests-$VERSION-$OS-amd64/modules-$VARIANT" 2>/dev/null || true; } \
             | jq -R -s -c 'split("\n") | map(select(length > 0 and (startswith("[") | not))) | unique')
           sizes=$(scripts/image-sizes.sh "$image@$digest")
           mkdir -p record
-          docker buildx imagetools inspect "$image@$digest" --format '{{json .Image}}' \
+          retry docker buildx imagetools inspect "$image@$digest" --format '{{json .Image}}' \
             | jq -c --arg time "$(date -u +%FT%TZ)" --arg run "$GITHUB_RUN_ID" --arg commit "$GITHUB_SHA" \
               --arg image "$image" --arg version "$VERSION" --arg os "$OS" --arg variant "$VARIANT" \
               --arg php "$([ "$VARIANT" = nginx ] || echo "$php")" --argjson stable "$STABLE" --arg digest "$digest" --arg package "$package" --argjson platforms "$platforms" --argjson modules "$modules" --argjson sizes "$sizes" \

@@ -327,15 +327,13 @@ case "$target" in
 		;;
 	php-fpm)
 		check_php
-		docker run -d --name "$id" -e PHP_FPM_STATUS_PATH=/status -v "$work/public:/app/public:ro" "$image" >/dev/null
-		docker exec -e DEBIAN_FRONTEND=noninteractive "$id" sh -c 'apk add --no-cache -q fcgi 2>/dev/null || { apt-get update -qq && apt-get install -y -qq libfcgi-bin; }' >/dev/null
+		docker run -d --name "$id" -e PHP_FPM_STATUS_PATH=/status -v "$work/public:/app/public:ro" -v "$root/tests/fcgi.php:/fcgi.php:ro" "$image" >/dev/null
 		for _ in $(seq 30); do
-			out=$(docker exec -e SCRIPT_NAME=/index.php -e SCRIPT_FILENAME=/app/public/index.php -e REQUEST_METHOD=GET "$id" \
-				cgi-fcgi -bind -connect 127.0.0.1:9000 2>/dev/null) && break
+			out=$(docker exec "$id" php /fcgi.php /index.php /app/public/index.php 2>/dev/null) && break
 			sleep 1
 		done
 		[[ "${out:-}" == *"PHP 8."* && "${out:-}" != *"Status:"* ]] || fail "fastcgi returned '${out:-}'"
-		out=$(docker exec -e SCRIPT_NAME=/status -e SCRIPT_FILENAME=/status -e REQUEST_METHOD=GET "$id" cgi-fcgi -bind -connect 127.0.0.1:9000)
+		out=$(docker exec "$id" php /fcgi.php /status /status)
 		[[ "$out" == *"pool:"* ]] || fail "status page returned '$out'"
 		docker rm -f "$id" >/dev/null
 		docker run -d -t --name "$id" "${hardened[@]}" --tmpfs /run --tmpfs /tmp "$image" >/dev/null

@@ -20,6 +20,10 @@ FROM --platform=$BUILDPLATFORM debian:trixie-slim AS src
 RUN apt-get update \
     && apt-get install -y --no-install-recommends git ca-certificates wget autoconf bison re2c make xz-utils bzip2 gzip \
     && rm -rf /var/lib/apt/lists/*
+# makedist (< 8.6) fetches this from pear.php.net and packs an empty 200 response, leaving PHP without pecl; pin it instead
+ARG PEAR_PHAR_COMMIT=72aa5f771f56aaf826641b21159453f993e44450
+ARG PEAR_PHAR_SHA256=a71349da29f1a6e3f0792695b167e582375a93c70c0e9d35e7c4675697c5f039
+ADD --checksum=sha256:${PEAR_PHAR_SHA256} https://raw.githubusercontent.com/pear/pearweb_phars/${PEAR_PHAR_COMMIT}/install-pear-nozlib.phar /pear/install-pear-nozlib.phar
 ARG PHP_TAG
 WORKDIR /work
 RUN --mount=type=bind,source=build/git-auth.sh,target=/build/git-auth.sh --mount=type=bind,source=build/retry.sh,target=/build/retry.sh --mount=type=secret,id=github_token,env=GITHUB_TOKEN \
@@ -27,6 +31,8 @@ RUN --mount=type=bind,source=build/git-auth.sh,target=/build/git-auth.sh --mount
     && . /build/git-auth.sh \
     && . /build/retry.sh \
     && retry git clone --quiet --depth 1 --branch "$PHP_TAG" https://github.com/php/php-src.git php-src \
+    && sed -i 's|wget https://pear.php.net/install-pear-nozlib.phar -nd -P pear/|cp /pear/install-pear-nozlib.phar pear/|' php-src/scripts/dev/makedist \
+    && ! grep -q 'pear\.php\.net' php-src/scripts/dev/makedist \
     && bash php-src/scripts/dev/makedist "$PHP_TAG" \
     && mv php-src/php-*.tar.xz /php.tar.xz
 
